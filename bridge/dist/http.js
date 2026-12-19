@@ -1,0 +1,314 @@
+/**
+ * ==============================================================================
+ * ILMUNA WA BOT — TYPED HTTP API & cPANEL PHUSION PASSENGER SERVER
+ * ==============================================================================
+ * Melayani seluruh panggilan dari PHP (`BridgeMdDriver`, `BridgeManager`,
+ * `InteractiveMenuEngine`, `NotifyHandler`, `AntiCallEngine`) sekaligus
+ * kompatibel 100% dengan cPanel "Setup Node.js App" (dual-listen Passenger +
+ * localhost 127.0.0.1:PORT).
+ * ==============================================================================
+ */
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { buildCarouselPayload, buildCtaCopyPayload, buildNativeButtonsPayloads, buildNativeListPayload, } from './interactive.js';
+function sendJson(res, status, data) {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(data));
+}
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        let raw = '';
+        req.on('data', (chunk) => {
+            raw += chunk.toString();
+            if (raw.length > 5 * 1024 * 1024) {
+                reject(new Error('Payload terlalu besar'));
+            }
+        });
+        req.on('end', () => {
+            if (!raw.trim())
+                return resolve({});
+            try {
+                const parsed = JSON.parse(raw);
+                resolve(parsed && typeof parsed === 'object' ? parsed : {});
+            }
+            catch {
+                reject(new Error('JSON tidak valid'));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+function normalizeRoutePath(rawUrl, port) {
+    const urlObj = new URL(rawUrl ?? '/', `http://127.0.0.1:${port}`);
+    let p = urlObj.pathname || '/';
+    // Dukung subpath mount cPanel Setup Node.js App (mis. `/wa-bridge/api/...` -> `/api/...`)
+    const apiIdx = p.indexOf('/api/');
+    if (apiIdx > 0) {
+        p = p.slice(apiIdx);
+    }
+    return p.replace(/\/+$/, '') || '/';
+}
+function isAuthorized(req, pathname, apiKey) {
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/health'))
+        return true;
+    if (!apiKey)
+        return true;
+    const headerKey = String(req.headers['x-api-key'] ?? '');
+    const auth = String(req.headers.authorization ?? '');
+    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    return headerKey === apiKey || bearer === apiKey;
+}
+export function createBridgeHttpServers(config, bridge, onRequestShutdown) {
+    const handleHttpRequest = async (req, res) => {
+        const pathname = normalizeRoutePath(req.url, config.port);
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (!isAuthorized(req, pathname, config.apiKey)) {
+            return sendJson(res, 401, { error: 'API key tidak valid.' });
+        }
+        try {
+            // 0. Root Healthcheck (cPanel Setup Node.js App)
+            if (method === 'GET' && (pathname === '/' || pathname === '/health')) {
+                return sendJson(res, 200, bridge.getSnapshot());
+            }
+            // 1. Status Session
+            if (method === 'GET' && /^\/api\/sessions\/[^/]+\/status$/.test(pathname)) {
+                return sendJson(res, 200, bridge.getSnapshot());
+            }
+            // 2. Ambil QR Code (bangunkan otomatis bila idle)
+            if (method === 'GET' && /^\/api\/sessions\/[^/]+\/qr$/.test(pathname)) {
+                const qrRes = await bridge.wakeForQr();
+                return sendJson(res, 200, {
+                    app: 'ilmuna-wa-bridge',
+                    session: config.session,
+                    ...qrRes,
+                });
+            }
+            // 3. Minta Pairing Code 8-Digit
+            if (method === 'POST' && /^\/api\/sessions\/[^/]+\/pairing-code$/.test(pathname)) {
+                const body = await readJsonBody(req);
+                try {
+                    const result = await bridge.requestPairingCode(String(body.phone ?? ''));
+                    return sendJson(res, 200, { success: true, ...result });
+                }
+                catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    const code = msg.includes('sudah terhubung') ? 409 : 400;
+                    return sendJson(res, code, { error: msg });
+                }
+            }
+            // 3B. Logout & Reset Sesi
+            if (method === 'POST' && /^\/api\/sessions\/[^/]+\/logout$/.test(pathname)) {
+                await bridge.logoutAndReset();
+                return sendJson(res, 200, { success: true, status: 'logged_out' });
+            }
+            // 3C. Graceful Shutdown via HTTP (<5ms dari PHP)
+            if (method === 'POST' && /^\/api\/sessions\/[^/]+\/shutdown$/.test(pathname)) {
+                sendJson(res, 200, { success: true, status: 'shutting_down' });
+                setTimeout(() => onRequestShutdown('HTTP_SHUTDOWN'), 100);
+                return;
+            }
+            // 3D. Sinkron toggle Anti-Call live dari Dashboard PHP
+            if (method === 'POST' && pathname === '/api/config/anti-call') {
+                const cfg = await readJsonBody(req);
+                bridge.voip.setAntiCallEnabled(Boolean(cfg.enabled));
+                return sendJson(res, 200, {
+                    success: true,
+                    anti_call_enabled: bridge.voip.isAntiCallEnabled(),
+                    voip_ready: bridge.voip.isVoipReady(),
+                });
+            }
+            // Seluruh endpoint di bawah ini wajib WhatsApp terhubung
+            if (!bridge.isConnected()) {
+                return sendJson(res, 503, { error: `WhatsApp belum terhubung (status: ${bridge.getStatus()}).` });
+            }
+            const body = method === 'POST' ? await readJsonBody(req) : {};
+            const sock = bridge.getSocket();
+            if (!sock) {
+                return sendJson(res, 503, { error: 'Socket WhatsApp tidak tersedia.' });
+            }
+            // 4. Kirim Teks
+            if (method === 'POST' && pathname === '/api/sendText') {
+                const mentions = Array.isArray(body.mentions)
+                    ? body.mentions.map((m) => bridge.lidMapper.normalizeOutboundJid(String(m))).filter(Boolean)
+                    : undefined;
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), {
+                    text: String(body.text ?? ''),
+                    ...(mentions && mentions.length > 0 ? { mentions } : {}),
+                });
+                return sendJson(res, 200, { id: sent?.key?.id ?? null, status: 'sent' });
+            }
+            // 5. Kirim Native Interactive Buttons (gaya PANDAWA: quick_reply / cta_url / cta_copy / cta_call)
+            if (method === 'POST' && pathname === '/api/sendButtons') {
+                const payloads = buildNativeButtonsPayloads(body.header, body.body, body.buttons, body.footer);
+                let lastId = null;
+                for (const p of payloads) {
+                    const sent = await bridge.sendMessage(String(body.chatId ?? ''), p);
+                    if (sent?.key?.id)
+                        lastId = sent.key.id;
+                }
+                return sendJson(res, 200, {
+                    id: lastId,
+                    status: 'sent',
+                    mode: 'native_interactive_buttons',
+                    count: payloads.length,
+                });
+            }
+            // 6. Kirim Native Single Select List Sheet (gaya PANDAWA dropdown menu)
+            if (method === 'POST' && pathname === '/api/sendList') {
+                const payload = buildNativeListPayload(body.header, body.body, body.buttonLabel ?? '📋 Pilih Layanan', body.sections, body.footer);
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), payload);
+                return sendJson(res, 200, {
+                    id: sent?.key?.id ?? null,
+                    status: 'sent',
+                    mode: 'native_single_select_list',
+                });
+            }
+            // 6B. Kirim Native CTA Copy Code Button (OTP Margo One SSO / VA Pembayaran GSM / NISN)
+            if (method === 'POST' && pathname === '/api/sendCtaCopy') {
+                const payload = buildCtaCopyPayload(body.header, String(body.body ?? ''), String(body.buttonText ?? '📋 Salin Kode'), String(body.code ?? ''), body.footer);
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), payload);
+                return sendJson(res, 200, {
+                    id: sent?.key?.id ?? null,
+                    status: 'sent',
+                    mode: 'native_cta_copy',
+                });
+            }
+            // 6C. Kirim Native Carousel Cards (Showcase Portal Learn / SIAKAD / SSO)
+            if (method === 'POST' && pathname === '/api/sendCarousel') {
+                const payload = buildCarouselPayload(String(body.body ?? 'Pilih layanan ekosistem Ilmuna:'), body.footer, body.cards ?? []);
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), payload);
+                return sendJson(res, 200, {
+                    id: sent?.key?.id ?? null,
+                    status: 'sent',
+                    mode: 'native_carousel',
+                });
+            }
+            // 7. Kirim Interactive Poll (opsional)
+            if (method === 'POST' && pathname === '/api/sendPoll') {
+                const poll = (body.poll && typeof body.poll === 'object' ? body.poll : {});
+                const opts = Array.isArray(poll.options) ? poll.options.slice(0, 12).map(String) : ['Menu Utama'];
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), {
+                    poll: {
+                        name: String(poll.name ?? 'Pilih Menu:'),
+                        values: opts,
+                        selectableCount: poll.multipleAnswers ? 0 : 1,
+                        messageSecret: crypto.randomBytes(32),
+                    },
+                });
+                return sendJson(res, 200, { id: sent?.key?.id ?? null, status: 'sent' });
+            }
+            // 8. Kirim Media (Image / Document / Video / Audio)
+            if (method === 'POST' && pathname === '/api/sendMedia') {
+                const mType = String(body.mediaType ?? 'image').toLowerCase();
+                const mediaUrl = String(body.mediaUrl ?? '');
+                const caption = String(body.caption ?? '');
+                const content = mType === 'document'
+                    ? {
+                        document: { url: mediaUrl },
+                        mimetype: String(body.mimetype ?? 'application/pdf'),
+                        fileName: String(body.filename ?? 'dokumen.pdf'),
+                        caption,
+                    }
+                    : mType === 'video'
+                        ? { video: { url: mediaUrl }, caption }
+                        : mType === 'audio'
+                            ? { audio: { url: mediaUrl }, mimetype: 'audio/mp4' }
+                            : { image: { url: mediaUrl }, caption };
+                const sent = await bridge.sendMessage(String(body.chatId ?? ''), content);
+                return sendJson(res, 200, { id: sent?.key?.id ?? null, status: 'sent' });
+            }
+            // 9. Hapus Pesan Pelanggaran Grup (Revoke)
+            if (method === 'POST' && pathname === '/api/groups/deleteMessage') {
+                const messageId = String(body.messageId ?? '');
+                await bridge.deleteGroupMessage(String(body.groupJid ?? ''), messageId, body.participantJid ? String(body.participantJid) : undefined);
+                return sendJson(res, 200, { success: true, deleted: messageId });
+            }
+            // 10. Kick Anggota Grup
+            if (method === 'POST' && pathname === '/api/groups/kick') {
+                const participants = Array.isArray(body.participants) ? body.participants.map(String) : [];
+                const resp = await bridge.kickGroupMembers(String(body.groupJid ?? ''), participants);
+                return sendJson(res, 200, { success: true, result: resp });
+            }
+            // 11. Tolak Panggilan Masuk via Baileys VoIP
+            if (method === 'POST' && pathname === '/api/calls/reject') {
+                const callId = String(body.callId ?? '');
+                const { alreadyRejected } = await bridge.voip.rejectByApi(sock, callId, String(body.from ?? ''));
+                return sendJson(res, 200, {
+                    success: true,
+                    rejected: callId,
+                    already_rejected: alreadyRejected,
+                    voip_ready: bridge.voip.isVoipReady(),
+                });
+            }
+            // 11B. Outbound VoIP Call 1:1 via Baileys VoIP
+            if (method === 'POST' && pathname === '/api/calls/place') {
+                const target = String(body.chatId ?? body.phone ?? '');
+                const resCall = await bridge.voip.placeOutboundCall(target, Boolean(body.video), body.audioPath ? String(body.audioPath) : undefined);
+                return sendJson(res, 200, { success: true, ...resCall });
+            }
+            // 11C. Buat WhatsApp Call Link via Baileys VoIP
+            if (method === 'POST' && pathname === '/api/calls/link') {
+                const media = String(body.media ?? 'audio').toLowerCase() === 'video' ? 'video' : 'audio';
+                const link = await bridge.voip.createCallLink(media);
+                return sendJson(res, 200, { success: true, link });
+            }
+            // 12. Blokir Kontak Spam Call
+            if (method === 'POST' && pathname === '/api/contacts/block') {
+                const blocked = await bridge.setBlockStatus(String(body.chatId ?? ''), 'block');
+                return sendJson(res, 200, { success: true, blocked });
+            }
+            // 13. Buka Blokir Kontak
+            if (method === 'POST' && pathname === '/api/contacts/unblock') {
+                const unblocked = await bridge.setBlockStatus(String(body.chatId ?? ''), 'unblock');
+                return sendJson(res, 200, { success: true, unblocked });
+            }
+            return sendJson(res, 404, { error: `Endpoint ${method} ${pathname} tidak ditemukan.` });
+        }
+        catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.error(`[HTTP ${pathname}] Error:`, msg);
+            return sendJson(res, 500, { error: msg });
+        }
+    };
+    const servers = [];
+    const passenger = globalThis.PhusionPassenger;
+    if (passenger) {
+        try {
+            passenger.configure({ autoInstall: false });
+        }
+        catch {
+            // Ignore if Passenger already configured
+        }
+        const passengerServer = http.createServer((req, res) => {
+            void handleHttpRequest(req, res);
+        });
+        passengerServer.listen('passenger', () => {
+            console.log(`[Ilmuna WA Bridge TS] Running under cPanel Phusion Passenger (session=${config.session})`);
+        });
+        servers.push(passengerServer);
+        const localServer = http.createServer((req, res) => {
+            void handleHttpRequest(req, res);
+        });
+        localServer.on('error', (err) => {
+            console.warn(`[Ilmuna WA Bridge TS] Local port 127.0.0.1:${config.port} dilewati (${err.code ?? err.message}); gunakan URL cPanel Node.js App.`);
+        });
+        localServer.listen(config.port, '127.0.0.1', () => {
+            console.log(`[Ilmuna WA Bridge TS] Local PHP bridge aktif di http://127.0.0.1:${config.port} (session=${config.session})`);
+        });
+        servers.push(localServer);
+    }
+    else {
+        const server = http.createServer((req, res) => {
+            void handleHttpRequest(req, res);
+        });
+        server.on('error', (err) => {
+            console.error(`[Ilmuna WA Bridge TS] Server bind error on 127.0.0.1:${config.port}: ${err.code ?? err.message}`);
+            process.exit(1);
+        });
+        server.listen(config.port, '127.0.0.1', () => {
+            console.log(`[Ilmuna WA Bridge TS] Listening on http://127.0.0.1:${config.port} (session=${config.session})`);
+        });
+        servers.push(server);
+    }
+    return servers;
+}

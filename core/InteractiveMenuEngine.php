@@ -27,17 +27,23 @@ class InteractiveMenuEngine
     private PDO $pdo;
     private TransportInterface $transport;
     private LearnBridgeClient $learnClient;
+    private SiakadBridgeClient $siakadClient;
+    private SsoBridgeClient $ssoClient;
     private int $contactCacheTtlSec;
     private int $sessionTtlMinutes;
 
     public function __construct(
         PDO $pdo,
         TransportInterface $transport,
-        ?LearnBridgeClient $learnClient = null
+        ?LearnBridgeClient $learnClient = null,
+        ?SiakadBridgeClient $siakadClient = null,
+        ?SsoBridgeClient $ssoClient = null
     ) {
         $this->pdo                = $pdo;
         $this->transport          = $transport;
         $this->learnClient        = $learnClient ?? new LearnBridgeClient($pdo);
+        $this->siakadClient       = $siakadClient ?? new SiakadBridgeClient($pdo);
+        $this->ssoClient          = $ssoClient ?? new SsoBridgeClient($pdo);
         $this->contactCacheTtlSec = 1800; // 30 menit refresh berkala ke Ilmuna Learn
         $this->sessionTtlMinutes  = max(10, (int)wa_get_setting('session_ttl_minutes', '60', $pdo));
     }
@@ -60,9 +66,27 @@ class InteractiveMenuEngine
         // Tentukan button_id kanonis dari native button_reply, list_reply, poll_vote, atau angka cepat
         $actionId = $this->resolveActionId($event, $session);
 
-        // 1. Aksi Universal (berlaku untuk semua role)
+        // 1. Aksi Universal (berlaku untuk semua role — Ekosistem Learn · SIAKAD · Margo One SSO)
         if ($actionId === 'MENU_CONTACT_ADMIN') {
             return $this->handleContactAdmin($phone, $session);
+        }
+        if ($actionId === 'MENU_ECOSYSTEM_DRAWER') {
+            return $this->sendEcosystemDrawer($phone, $contact, $session);
+        }
+        if ($actionId === 'MENU_SIAKAD_GSM') {
+            return $this->handleSiakadGsmAction($phone, $contact, $session);
+        }
+        if ($actionId === 'MENU_SIAKAD_ABSENSI_HARIAN') {
+            return $this->handleSiakadDailyAttendanceAction($phone, $contact, $session);
+        }
+        if ($actionId === 'MENU_SIAKAD_ERAPOR') {
+            return $this->handleSiakadEraporAction($phone, $contact, $session);
+        }
+        if ($actionId === 'MENU_SSO_AGENDA') {
+            return $this->handleSsoAgendaAction($phone, $contact, $session);
+        }
+        if ($actionId === 'MENU_SSO_PORTAL') {
+            return $this->handleSsoPortalAction($phone, $contact, $session);
         }
         if ($actionId !== null && str_starts_with($actionId, 'ACK_READ_')) {
             return $this->handleAckRead($phone, $actionId, $contact, $session);
@@ -256,6 +280,18 @@ class InteractiveMenuEngine
         }
 
         $buttons = (array)$tpl['buttons'];
+        // Tambahkan tombol 1-klik "🗂️ Layanan Lengkap" (gaya PANDAWA) agar SIAKAD & Margo One SSO langsung terjangkau
+        $hasDrawerBtn = false;
+        foreach ($buttons as $b) {
+            if (($b['id'] ?? '') === 'MENU_ECOSYSTEM_DRAWER') {
+                $hasDrawerBtn = true;
+                break;
+            }
+        }
+        if (!$hasDrawerBtn && count($buttons) < 10) {
+            $buttons[] = ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'];
+        }
+
         return $this->replyWithButtons($phone, $body, $buttons, [
             'header' => $tpl['header_text'],
             'footer' => $tpl['footer_text'],
@@ -467,10 +503,14 @@ class InteractiveMenuEngine
             '{kelas}'     => $childKelas,
         ]);
 
+        $buttons = (array)$tpl['buttons'];
+        $buttons[] = ['id' => 'MENU_SIAKAD_GSM', 'title' => '💰 Tagihan GSM'];
+        $buttons[] = ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'];
+
         return $this->replyWithButtons(
             $phone,
             $body,
-            (array)$tpl['buttons'],
+            $buttons,
             ['header' => $tpl['header_text'], 'footer' => $tpl['footer_text']],
             $session,
             'ORTU_CHILD_MENU',
@@ -787,6 +827,244 @@ class InteractiveMenuEngine
         }
 
         return null;
+    }
+
+    // ==========================================================================
+    // HANDLER EKOSISTEM TERPADU (PANDAWA DRAWER · SIAKAD · MARGO ONE SSO)
+    // ==========================================================================
+
+    private function sendEcosystemDrawer(string $phone, array $contact, array $session): array
+    {
+        $role = (string)$contact['role'];
+        $name = (string)$contact['display_name'];
+
+        $learnRows = [];
+        if ($role === 'orang_tua') {
+            $learnRows = [
+                ['id' => 'MENU_ORTU_NILAI',   'title' => '📊 Nilai & Tugas',   'description' => 'Ringkasan nilai, tugas aktif & proyek P5 di Learn'],
+                ['id' => 'MENU_ORTU_ABSENSI', 'title' => '📅 Absensi Mapel',   'description' => 'Rekap presensi & status perizinan di Learn'],
+                ['id' => 'MENU_ORTU_BK',      'title' => '⚠️ Catatan BK',      'description' => 'Poin disiplin & pembinaan BK Ilmuna Learn'],
+            ];
+        } elseif ($role === 'siswa') {
+            $learnRows = [
+                ['id' => 'MENU_SISWA_TUGAS',    'title' => '📚 Tugas & Proyek',   'description' => 'Daftar tugas aktif & tenggat Ilmuna Learn'],
+                ['id' => 'MENU_SISWA_PRESENSI', 'title' => '✅ Rekap Presensi',   'description' => 'Kehadiran mapel & Mutaba\'ah Yaumiyah'],
+                ['id' => 'MENU_SISWA_IZIN',     'title' => '📩 Status Perizinan', 'description' => 'Pantau status persetujuan izin oleh guru'],
+            ];
+        } elseif ($role === 'guru' || $role === 'guru_bk') {
+            $learnRows = [
+                ['id' => 'MENU_GURU_ABSENSI', 'title' => '📋 Rekap Absensi',  'description' => 'Rekap kehadiran siswa hari ini di Learn'],
+                ['id' => 'MENU_GURU_IZIN',    'title' => '📩 Approval Izin',  'description' => 'Setujui atau tolak izin siswa 1-klik'],
+                ['id' => 'MENU_GURU_AGENDA',  'title' => '📅 Agenda & CBT',   'description' => 'Tenggat tugas, proyek, dan jadwal asesmen'],
+            ];
+        } elseif ($role === 'admin') {
+            $learnRows = [
+                ['id' => 'MENU_ADMIN_STATUS',    'title' => '📊 Status Sistem',    'description' => 'Monitoring live Baileys v7, VoIP & Learn'],
+                ['id' => 'MENU_ADMIN_BROADCAST', 'title' => '📢 Status Broadcast', 'description' => 'Ringkasan antrean kampanye broadcast WA'],
+                ['id' => 'MENU_ADMIN_GUARD',     'title' => '🛡️ Log Moderasi',     'description' => 'Riwayat Group Guard & pelanggaran grup'],
+            ];
+        } else {
+            $learnRows = [
+                ['id' => 'MENU_GUEST_FORM_SISWA', 'title' => '📝 Form Siswa & Ortu', 'description' => 'Tautan pendaftaran resmi siswa/wali'],
+                ['id' => 'MENU_GUEST_FORM_GURU',  'title' => '👨‍🏫 Form Guru',         'description' => 'Tautan pendaftaran resmi pendidik'],
+            ];
+        }
+
+        $siakadRows = [
+            ['id' => 'MENU_SIAKAD_GSM',            'title' => '💰 Tagihan & Bayar GSM', 'description' => 'Cek status GSM bulanan, mutasi & bayar online'],
+            ['id' => 'MENU_SIAKAD_ABSENSI_HARIAN', 'title' => '🏫 Absensi Gerbang',     'description' => 'Scan Kiosk QR / RFID / ACR122U harian'],
+            ['id' => 'MENU_SIAKAD_ERAPOR',         'title' => '🎓 E-Rapor SIAKAD',      'description' => 'Akses E-Rapor resmi & kenaikan kelas'],
+        ];
+
+        $ssoRows = [
+            ['id' => 'MENU_SSO_AGENDA',    'title' => '🗓️ Agenda & Kaldik',  'description' => 'Kalender akademik & agenda Margo One SSO'],
+            ['id' => 'MENU_SSO_PORTAL',    'title' => '🔐 Portal Margo One', 'description' => 'Single Sign-On & App Launcher Ekosistem'],
+            ['id' => 'MENU_CONTACT_ADMIN', 'title' => '📞 Hubungi Admin',    'description' => 'Bantuan resmi sekolah & penautan akun'],
+        ];
+
+        $body = "Assalamu'alaikum *{$name}* 👋\n\n"
+            . "Silakan tekan tombol *📋 Pilih Layanan* di bawah ini untuk mengakses seluruh layanan *Ilmuna Learn*, *Ilmuna SIAKAD (GSM & Presensi)*, dan *Margo One SSO* tanpa perlu mengetik perintah teks.";
+
+        return $this->replyWithList(
+            $phone,
+            $body,
+            '📋 Pilih Layanan',
+            [
+                ['title' => '📘 Ilmuna Learn (LMS)', 'rows' => $learnRows],
+                ['title' => '🏛️ Ilmuna SIAKAD',      'rows' => $siakadRows],
+                ['title' => '🔐 Margo One SSO',      'rows' => $ssoRows],
+            ],
+            [
+                'header' => 'Layanan Terpadu Ekosistem Ilmuna',
+                'footer' => 'Learn · SIAKAD · Margo One SSO',
+            ],
+            $session,
+            'ECOSYSTEM_DRAWER',
+            $session['selected_child_id']
+        );
+    }
+
+    private function resolveActiveStudentTarget(array $contact, array $session): ?array
+    {
+        $role = (string)$contact['role'];
+        if ($role === 'siswa' && !empty($contact['learn_ref_id'])) {
+            return [
+                'id'    => (int)$contact['learn_ref_id'],
+                'nama'  => (string)$contact['display_name'],
+                'kelas' => (string)($contact['extra']['kelas'] ?? '-'),
+            ];
+        }
+        if ($role === 'orang_tua') {
+            $children = $this->extractChildren($contact);
+            $picked   = $this->findSelectedChild($children, $session['selected_child_id']);
+            if ($picked === null && $children !== []) {
+                $picked = $children[0];
+            }
+            return $picked;
+        }
+        return null;
+    }
+
+    private function handleSiakadGsmAction(string $phone, array $contact, array $session): array
+    {
+        $siakadUrl = rtrim((string)wa_get_setting('siakad_public_url', SIAKAD_PUBLIC_URL, $this->pdo), '/');
+        $student   = $this->resolveActiveStudentTarget($contact, $session);
+        $portalUrl = $contact['role'] === 'orang_tua' ? ($siakadUrl . '/dashboard/orang-tua') : $siakadUrl;
+
+        if ($student !== null) {
+            $sum = $this->siakadClient->getGsmSummary((int)$student['id'], $phone);
+            if ($sum['success'] && !empty($sum['data'])) {
+                $d = $sum['data'];
+                $body = "*💰 Status Pembayaran GSM — {$student['nama']} ({$student['kelas']})*\n\n"
+                    . '• Bulan Lunas      : *' . (int)($d['lunas_count'] ?? 0) . " bulan*\n"
+                    . '• Belum Bayar      : *' . (int)($d['unpaid_count'] ?? 0) . " bulan*\n"
+                    . '• Total Tagihan    : *' . (string)($d['total_tagihan_formatted'] ?? 'Rp 0') . "*\n"
+                    . (!empty($d['next_due_label']) ? "• Jatuh Tempo      : *{$d['next_due_label']}*\n" : '')
+                    . "\nTekan tombol di bawah untuk bayar online (QRIS/VA Auto-Lunas) atau unduh kuitansi PDF resmi.";
+                $payUrl = (string)($d['checkout_url'] ?? $portalUrl);
+                $res = $this->transport->sendCtaUrl($phone, $body, '💳 Bayar / Kuitansi GSM', $payUrl, [
+                    'header' => 'Ilmuna SIAKAD · Pembayaran GSM',
+                    'footer' => 'Ilmuna SIAKAD · Gerakan Sekolah Mengaji',
+                ]);
+                $this->saveSession($phone, 'SIAKAD_GSM', $session['selected_child_id'], $session['context']);
+                return ['handled' => true, 'action' => 'MENU_SIAKAD_GSM', 'transport' => $res];
+            }
+        }
+
+        $body = "*💰 Pembayaran GSM (Gerakan Sekolah Mengaji)*\n\n"
+            . "Pantau status tagihan GSM bulanan, lakukan pembayaran online *(QRIS / Virtual Account / E-Wallet Auto-Lunas)*, lihat buku mutasi kas, serta unduh kuitansi PDF resmi langsung di Portal *Ilmuna SIAKAD*.";
+        $res = $this->transport->sendCtaUrl($phone, $body, '💳 Buka GSM SIAKAD', $portalUrl, [
+            'header' => 'Ilmuna SIAKAD · Pembayaran GSM',
+            'footer' => 'Ilmuna SIAKAD · Gerakan Sekolah Mengaji',
+        ]);
+        $this->saveSession($phone, 'SIAKAD_GSM', $session['selected_child_id'], $session['context']);
+        return ['handled' => true, 'action' => 'MENU_SIAKAD_GSM', 'transport' => $res];
+    }
+
+    private function handleSiakadDailyAttendanceAction(string $phone, array $contact, array $session): array
+    {
+        $siakadUrl = rtrim((string)wa_get_setting('siakad_public_url', SIAKAD_PUBLIC_URL, $this->pdo), '/');
+        $student   = $this->resolveActiveStudentTarget($contact, $session);
+
+        if ($student !== null) {
+            $att = $this->siakadClient->getDailyAttendance((int)$student['id'], 7);
+            if ($att['success'] && !empty($att['data'])) {
+                $d = $att['data'];
+                $lines = ["*🏫 Rekap Absensi Harian Gerbang (7 Hari) — {$student['nama']} ({$student['kelas']})*"];
+                $lines[] = '• Hadir Tepat Waktu : *' . (int)($d['hadir'] ?? 0) . '*';
+                $lines[] = '• Terlambat         : *' . (int)($d['terlambat'] ?? 0) . '*';
+                $lines[] = '• Sakit / Izin      : *' . ((int)($d['sakit'] ?? 0) + (int)($d['izin'] ?? 0)) . '*';
+                $lines[] = '• Alpa              : *' . (int)($d['alpa'] ?? 0) . '*';
+                foreach (array_slice((array)($d['recent'] ?? []), 0, 5) as $r) {
+                    $lines[] = "• {$r['tanggal']} — Masuk: " . ($r['jam_masuk'] ?? '-') . ' · Pulang: ' . ($r['jam_pulang'] ?? '-') . ' (' . ($r['status'] ?? '-') . ')';
+                }
+                return $this->replyWithButtons(
+                    $phone,
+                    implode("\n", $lines),
+                    [
+                        ['id' => 'MENU_SIAKAD_GSM',       'title' => '💰 Tagihan GSM'],
+                        ['id' => 'MENU_SIAKAD_ERAPOR',    'title' => '🎓 E-Rapor SIAKAD'],
+                        ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'],
+                    ],
+                    ['header' => 'Ilmuna SIAKAD · Absensi Gerbang', 'footer' => 'Kiosk Presensi QR & RFID'],
+                    $session,
+                    'SIAKAD_ABSENSI',
+                    $session['selected_child_id']
+                );
+            }
+        }
+
+        $body = "*🏫 Absensi Harian Gerbang (Kiosk QR & RFID)*\n\n"
+            . 'Pantau jam Check-In, Check-Out, status keterlambatan, dan riwayat kehadiran harian resmi sekolah secara real-time di Portal *Ilmuna SIAKAD*.';
+        $res = $this->transport->sendCtaUrl($phone, $body, '🏫 Buka Absensi SIAKAD', $siakadUrl . '/dashboard/orang-tua', [
+            'header' => 'Ilmuna SIAKAD · Absensi Harian',
+            'footer' => 'Kiosk Presensi QR · RFID · ACR122U',
+        ]);
+        $this->saveSession($phone, 'SIAKAD_ABSENSI', $session['selected_child_id'], $session['context']);
+        return ['handled' => true, 'action' => 'MENU_SIAKAD_ABSENSI_HARIAN', 'transport' => $res];
+    }
+
+    private function handleSiakadEraporAction(string $phone, array $contact, array $session): array
+    {
+        $siakadUrl = rtrim((string)wa_get_setting('siakad_public_url', SIAKAD_PUBLIC_URL, $this->pdo), '/');
+        $student   = $this->resolveActiveStudentTarget($contact, $session);
+        $label     = $student ? "{$student['nama']} ({$student['kelas']})" : (string)$contact['display_name'];
+
+        $body = "*🎓 E-Rapor & Leger Akademik — {$label}*\n\n"
+            . 'E-Rapor SIAKAD menggabungkan nilai Kognitif/Afektif BK/Psikomotorik dari *Ilmuna Learn*, rekap absensi harian, ekstrakurikuler, serta catatan wali kelas.\n\n'
+            . 'Tekan tombol di bawah untuk membuka & mencetak E-Rapor PDF resmi.';
+
+        $res = $this->transport->sendCtaUrl($phone, $body, '🎓 Buka E-Rapor SIAKAD', $siakadUrl . '/dashboard/orang-tua', [
+            'header' => 'Ilmuna SIAKAD · E-Rapor Resmi',
+            'footer' => 'Terintegrasi Ilmuna Learn & SIAKAD',
+        ]);
+        $this->saveSession($phone, 'SIAKAD_ERAPOR', $session['selected_child_id'], $session['context']);
+        return ['handled' => true, 'action' => 'MENU_SIAKAD_ERAPOR', 'transport' => $res];
+    }
+
+    private function handleSsoAgendaAction(string $phone, array $contact, array $session): array
+    {
+        $ssoUrl  = rtrim((string)wa_get_setting('sso_public_url', SSO_PUBLIC_URL, $this->pdo), '/');
+        $kelasId = isset($contact['extra']['kelas_id']) ? (int)$contact['extra']['kelas_id'] : null;
+        $ag      = $this->ssoClient->getUpcomingAgenda((string)$contact['role'], $kelasId, 7);
+
+        if ($ag['success'] && !empty($ag['data']['items'])) {
+            $lines = ['*🗓️ Agenda & Kaldik Terpadu — Margo One (7 Hari)*'];
+            foreach (array_slice((array)$ag['data']['items'], 0, 6) as $it) {
+                $lines[] = '• *' . ($it['title'] ?? 'Agenda') . '* — ' . ($it['date_label'] ?? '-');
+            }
+            $body = implode("\n", $lines);
+        } else {
+            $body = "*🗓️ Agenda Interaktif & Sinkronisasi Kaldik — Margo One*\n\n"
+                . 'Lihat jadwal kegiatan sekolah (kalender Masehi & Hijriyah), Kaldik resmi, serta agenda kelas Anda melalui tombol di bawah ini.';
+        }
+
+        $res = $this->transport->sendCtaUrl($phone, $body, '🗓️ Buka Agenda Margo One', $ssoUrl . '/agenda', [
+            'header' => 'Margo One SSO · Agenda & Kaldik',
+            'footer' => 'margo-one.ilmuna.my.id',
+        ]);
+        $this->saveSession($phone, 'SSO_AGENDA', $session['selected_child_id'], $session['context']);
+        return ['handled' => true, 'action' => 'MENU_SSO_AGENDA', 'transport' => $res];
+    }
+
+    private function handleSsoPortalAction(string $phone, array $contact, array $session): array
+    {
+        $ssoUrl = rtrim((string)wa_get_setting('sso_public_url', SSO_PUBLIC_URL, $this->pdo), '/');
+        $name   = (string)$contact['display_name'];
+
+        $body = "*🔐 Margo One — Single Sign-On Ekosistem Ilmuna*\n\n"
+            . "Halo *{$name}*, satu akun Margo One memberi akses mulus ke:\n"
+            . "• *Ilmuna Learn* (LMS, Tugas, CBT, BK)\n"
+            . "• *Ilmuna SIAKAD* (GSM, Absensi Gerbang, E-Rapor)\n"
+            . "• *Portal Ilmuna* & *Agenda Kaldik*\n\n"
+            . 'Tekan tombol di bawah untuk membuka App Launcher, ganti peran, atau mengelola keamanan sesi Anda.';
+
+        $res = $this->transport->sendCtaUrl($phone, $body, '🔐 Buka Margo One SSO', $ssoUrl . '/gateway', [
+            'header' => 'Margo One SSO · Pusat Identitas',
+            'footer' => 'Zero-Trust SSO · Guardian Dome Protected',
+        ]);
+        $this->saveSession($phone, 'SSO_PORTAL', $session['selected_child_id'], $session['context']);
+        return ['handled' => true, 'action' => 'MENU_SSO_PORTAL', 'transport' => $res];
     }
 
     // ==========================================================================

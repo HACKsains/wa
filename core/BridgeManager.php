@@ -115,7 +115,8 @@ class BridgeManager
         $nodeIsPortable   = $nodeBinary !== null && strpos(str_replace('\\', '/', $nodeBinary), '/bridge/runtime/node') !== false;
         $npmCli           = $nodeBinary !== null ? $this->findNpmCli($nodeBinary, $isWindows) : null;
         $phpCliBinary     = $this->findPhpCliBinary($isWindows);
-        $nodeServerExists = is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'server.js');
+        $nodeServerExists = is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'index.js')
+            || is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'app.cjs');
         $baileysReady     = $this->isBaileysReady();
         $voipPkgReady     = $this->isVoipReady();
         $isLocalTarget    = $this->isLocalhostEndpoint($this->baseUrl);
@@ -237,6 +238,7 @@ class BridgeManager
             'wa_status'        => $waStatus,
             'driver'           => $flavor,
             'engine'           => $isRunning ? ($raw['engine'] ?? 'baileys@7 + baileys-voip') : null,
+            'language'         => $isRunning ? ($raw['language'] ?? 'typescript') : 'typescript',
             'voip_ready'       => $isRunning ? (bool)($raw['voip_ready'] ?? false) : false,
             'interactive_mode' => $isRunning ? ($raw['interactive_mode'] ?? 'native_flow_buttons') : null,
             'passenger'        => $isRunning ? (bool)($raw['passenger'] ?? false) : false,
@@ -905,9 +907,11 @@ class BridgeManager
                 'BRIDGE_WEBHOOK_SECRET' => $this->webhookSecret,
                 'BRIDGE_ANTI_CALL'      => wa_get_setting('anti_call_enabled', '1', $this->pdo) === '1' ? '1' : '0',
             ];
-            $serverJs = $this->bridgeDir . DIRECTORY_SEPARATOR . 'server.js';
-            // Hemat RAM & thread (192MB heap, 1 V8 pool) agar ramah CloudLinux LVE shared hosting cPanel
-            $cmd = sprintf('"%s" --max-old-space-size=192 "%s"', $env['node_binary'], $serverJs);
+            $serverEntry = is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'index.js')
+                ? ($this->bridgeDir . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'index.js')
+                : ($this->bridgeDir . DIRECTORY_SEPARATOR . 'app.cjs');
+            // Hemat RAM & thread (192MB heap) agar ramah CloudLinux LVE shared hosting cPanel
+            $cmd = sprintf('"%s" --max-old-space-size=192 "%s"', $env['node_binary'], $serverEntry);
             $pid = $this->spawnDetachedProcess($cmd, $this->bridgeDir, $isWindows, $envVars, $this->logFile);
             $this->updateBridgeFlavor('generic');
         }
@@ -1014,11 +1018,11 @@ class BridgeManager
             }
         }
 
-        // 3. Di Linux cPanel, bersihkan juga proses yatim dengan pola `[s]erver.js`
-        //    (tanda kurung siku `[s]` mencegah pkill membunuh subshell dirinya sendiri!)
+        // 3. Di Linux cPanel, bersihkan juga proses yatim dengan pola `[i]ndex.js` / `[a]pp.cjs`
+        //    (tanda kurung siku mencegah pkill membunuh subshell dirinya sendiri!)
         if (!$isWindows) {
-            $pattern = $this->bridgeDir . '/[s]erver.js';
-            @exec('pkill -f ' . escapeshellarg($pattern) . ' >/dev/null 2>&1');
+            $patternTs = $this->bridgeDir . '/dist/[i]ndex.js';
+            @exec('pkill -f ' . escapeshellarg($patternTs) . ' >/dev/null 2>&1');
             $patternCjs = $this->bridgeDir . '/[a]pp.cjs';
             @exec('pkill -f ' . escapeshellarg($patternCjs) . ' >/dev/null 2>&1');
         }

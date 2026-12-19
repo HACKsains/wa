@@ -107,3 +107,23 @@ Semua nomor HP dari database Ilmuna Learn (`0812-3456-789`, `+62 812...`, `62812
 2. Jika diawali `0`, ganti dengan `62`.
 3. Jika diawali `8`, tambahkan prefix `62`.
 4. Validasi panjang minimal 10 digit dan maksimal 15 digit.
+
+---
+
+## 4. 🏛️ Integrasi Ekosistem Ilmuna SIAKAD (`siakad.ilmuna.my.id`) & Margo One SSO (`margo-one.ilmuna.my.id`)
+
+Endpoint yang sama (`POST /api/v1/notify.php` bertanda tangan HMAC-SHA256) kini mendukung seluruh event ekosistem — tersedia SDK siap pakai di `sdk/ilmuna-wa-notify-client.php`:
+
+| Event | Sumber | Tombol Interaktif Native WA (Gaya PANDAWA) |
+|---|---|---|
+| `siakad_gsm_reminder` | Ilmuna SIAKAD | `💳 Bayar GSM Online` (`cta_url`) atau `📋 Salin Nomor VA` (`cta_copy`) |
+| `siakad_gsm_paid` | Ilmuna SIAKAD | `🧾 Unduh Kuitansi PDF` (`cta_url`) + No. Mutasi Kas GSM |
+| `siakad_daily_attendance` | Ilmuna SIAKAD (Kiosk QR/RFID) | `🏫 Rekap Absensi` · `💰 Cek Tagihan GSM` · `🗂️ Semua Layanan` (`quick_reply`) |
+| `siakad_erapor_published` | Ilmuna SIAKAD | `🎓 Buka E-Rapor SIAKAD` (`cta_url`) |
+| `sso_otp_code` | Margo One SSO | `📋 Salin Kode OTP` (`cta_copy` 1-klik) |
+| `sso_login_alert` | Margo One SSO | `🔐 Kelola Sesi SSO` (`cta_url`) |
+| `sso_agenda_notif` | Margo One SSO (`/agenda`) | `🗓️ Buka Agenda Margo One` (`cta_url`) |
+
+### Bridge TypeScript (`bridge/src/*.ts` → `bridge/dist/*.js`)
+- Dibangun 100% dengan **TypeScript** (`strict: true`), **`baileys@^7.2.4`** (Native Flow `quick_reply`, `single_select`, `cta_url`, `cta_copy`, `carousel`), dan **`baileys-voip@^0.1.2`** (`createCallManager`, instant `offer.reject()`, outbound `place`, `createCallLink`).
+- Dilindungi **Guardian Dome WAF & Telegram Sentinel** pada seluruh halaman browser; endpoint machine-to-machine (`webhook.php`, `api/v1/*`) terotentikasi ketat via HMAC-SHA256.

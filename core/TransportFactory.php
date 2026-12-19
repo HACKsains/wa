@@ -163,6 +163,16 @@ class TransportFactory implements TransportInterface
         return $res;
     }
 
+    public function sendCtaCopy(string $to, string $body, string $buttonText, string $code, array $options = []): array
+    {
+        if ($this->bridgeDriver !== null) {
+            $res = $this->bridgeDriver->sendCtaCopy($to, $body, $buttonText, $code, $options);
+            $this->auditOutgoing($to, 'cta_copy', null, "{$body} [{$buttonText}]", $res);
+            return $res;
+        }
+        return $this->sendText($to, trim($body) . "\n\n📋 *{$buttonText}:* `{$code}`", $options);
+    }
+
     public function sendMedia(string $to, string $mediaType, string $mediaUrl, string $caption = '', array $options = []): array
     {
         $driver = $this->selectMessagingDriver($to, $options);

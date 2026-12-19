@@ -186,6 +186,39 @@ if (!defined('WA_BRIDGE_PUBLIC_KEY'))     define('WA_BRIDGE_PUBLIC_KEY', (string
 if (!defined('LEARN_HMAC_SECRET'))        define('LEARN_HMAC_SECRET', (string)(getenv('LEARN_HMAC_SECRET') ?: 'sk_wa_ilmuna_2026_hmac_shared_secret'));
 if (!defined('LEARN_HMAC_MAX_SKEW'))      define('LEARN_HMAC_MAX_SKEW', 300);
 
+// 7A. Konfigurasi Integrasi Ekosistem: Ilmuna SIAKAD & Margo One SSO (HMAC-SHA256)
+if (!defined('SIAKAD_API_BASE_URL')) {
+    $envSiakadApi = getenv('SIAKAD_API_BASE_URL');
+    if ($envSiakadApi !== false && $envSiakadApi !== '') {
+        define('SIAKAD_API_BASE_URL', (string)$envSiakadApi);
+    } else {
+        $reqHostSiakad = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+        $isLocalSiakad = (PHP_SAPI === 'cli' && DIRECTORY_SEPARATOR === '\\')
+            || in_array($reqHostSiakad, ['localhost', '127.0.0.1', 'wa-bot.test'], true)
+            || strpos($reqHostSiakad, 'localhost:') === 0
+            || strpos($reqHostSiakad, '127.0.0.1:') === 0;
+        define('SIAKAD_API_BASE_URL', $isLocalSiakad ? 'http://localhost/siakad' : 'https://siakad.ilmuna.my.id');
+    }
+}
+if (!defined('SIAKAD_PUBLIC_URL'))        define('SIAKAD_PUBLIC_URL', (string)(getenv('SIAKAD_PUBLIC_URL') ?: 'https://siakad.ilmuna.my.id'));
+if (!defined('SIAKAD_HMAC_SECRET'))       define('SIAKAD_HMAC_SECRET', (string)(getenv('SIAKAD_HMAC_SECRET') ?: LEARN_HMAC_SECRET));
+
+if (!defined('SSO_API_BASE_URL')) {
+    $envSsoApi = getenv('SSO_API_BASE_URL');
+    if ($envSsoApi !== false && $envSsoApi !== '') {
+        define('SSO_API_BASE_URL', (string)$envSsoApi);
+    } else {
+        $reqHostSso = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+        $isLocalSso = (PHP_SAPI === 'cli' && DIRECTORY_SEPARATOR === '\\')
+            || in_array($reqHostSso, ['localhost', '127.0.0.1', 'wa-bot.test'], true)
+            || strpos($reqHostSso, 'localhost:') === 0
+            || strpos($reqHostSso, '127.0.0.1:') === 0;
+        define('SSO_API_BASE_URL', $isLocalSso ? 'http://localhost/SSO' : 'https://margo-one.ilmuna.my.id');
+    }
+}
+if (!defined('SSO_PUBLIC_URL'))           define('SSO_PUBLIC_URL', (string)(getenv('SSO_PUBLIC_URL') ?: 'https://margo-one.ilmuna.my.id'));
+if (!defined('SSO_HMAC_SECRET'))          define('SSO_HMAC_SECRET', (string)(getenv('SSO_HMAC_SECRET') ?: LEARN_HMAC_SECRET));
+
 // 7B. Konfigurasi Margo One — Ilmuna SSO (WAJIB LOGIN SSO KHUSUS ADMIN)
 if (!defined('ILMUNA_SSO_ENABLED'))         define('ILMUNA_SSO_ENABLED', true);
 if (!defined('ILMUNA_SSO_ADMIN_ONLY'))      define('ILMUNA_SSO_ADMIN_ONLY', true);

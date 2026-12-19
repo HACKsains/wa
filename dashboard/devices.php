@@ -139,6 +139,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                     $to,
                     "Assalamu'alaikum! Ini adalah uji *Tombol Interaktif Native (gaya PANDAWA)* dari *Ilmuna WA Bot* (Baileys v7 + Baileys VoIP). Silakan tekan tombol di bawah tanpa mengetik perintah teks:",
                     [
+                        ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'],
                         ['id' => 'MENU_MAIN', 'title' => '📋 Buka Menu Utama'],
                         ['id' => 'MENU_CONTACT_ADMIN', 'title' => '📞 Hubungi Admin'],
                     ],
@@ -327,10 +328,10 @@ require_once BASE_PATH . '/includes/header.php';
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div>
                     <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;">
-                        Baileys v7 (Native Buttons) + Baileys VoIP Caller Manager
+                        TypeScript Bridge · Baileys v7 (Native Buttons) + Baileys VoIP
                     </strong>
                     <div id="installHintText" style="font-size:12.5px;color:var(--lumina-text-muted);margin-top:2px;">
-                        Mendukung <strong>cPanel Setup Node.js App</strong> (<code>app.cjs</code>) maupun Auto-Installer PHP: <code>baileys@7</code> (tombol interaktif asli) + <code>baileys-voip</code> (caller/anti-call).
+                        100% TypeScript (<code>src/*.ts → dist/index.js</code>) untuk <strong>Ilmuna Learn · SIAKAD · Margo One SSO</strong> (dilindungi Guardian Dome), siap di <strong>cPanel Setup Node.js App</strong> (<code>app.cjs</code>).
                     </div>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -689,7 +690,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const hasVoipPkg = Boolean(env.voip_package_ready || bridgeSt.voip_ready);
         document.getElementById('stBaileysVal').textContent = hasBaileys
-            ? (hasVoipPkg ? 'Siap (Baileys v7 + VoIP)' : 'Siap (Baileys v7)')
+            ? (hasVoipPkg ? 'TS · Baileys v7 + VoIP' : 'TS · Baileys v7')
             : 'Belum Diinstall';
         setChipStyle(document.getElementById('icoBaileys'), hasBaileys, hasNode);
 

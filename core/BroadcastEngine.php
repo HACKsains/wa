@@ -820,6 +820,20 @@ class BroadcastEngine
             );
         }
 
+        if ($type === 'cta_copy') {
+            if (method_exists($this->transport, 'sendCtaCopy')) {
+                return $this->transport->sendCtaCopy(
+                    $to,
+                    (string)($payload['body'] ?? ''),
+                    (string)($payload['button_text'] ?? '📋 Salin Kode'),
+                    (string)($payload['code'] ?? ''),
+                    $options
+                );
+            }
+            $code = (string)($payload['code'] ?? '');
+            return $this->transport->sendText($to, trim((string)($payload['body'] ?? '')) . "\n\n📋 Kode: `{$code}`", $options);
+        }
+
         if ($type === 'buttons') {
             return $this->transport->sendButtons(
                 $to,

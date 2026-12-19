@@ -376,6 +376,41 @@ class BridgeMdDriver implements TransportInterface
         return $resp;
     }
 
+    /**
+     * Kirim tombol Native CTA Copy Code 1-klik (Kode OTP Margo One SSO / VA Pembayaran GSM / NISN)
+     */
+    public function sendCtaCopy(string $to, string $body, string $buttonText, string $code, array $options = []): array
+    {
+        $chatId = $this->formatChatId($to);
+        if ($chatId === '') {
+            return $this->errorResult('Tujuan chatId tidak valid untuk sendCtaCopy.');
+        }
+
+        $payload = [
+            'session'    => $this->session,
+            'chatId'     => $chatId,
+            'header'     => isset($options['header']) ? (string)$options['header'] : null,
+            'body'       => $body,
+            'footer'     => (string)($options['footer'] ?? 'Ilmuna Ekosistem · Margo One SSO'),
+            'buttonText' => wa_truncate($buttonText !== '' ? $buttonText : '📋 Salin Kode', 24),
+            'code'       => trim($code),
+        ];
+
+        $resp = $this->dispatchBridge('POST', '/api/sendCtaCopy', $payload);
+        if ($resp['success']) {
+            return $resp;
+        }
+
+        if (in_array($resp['http_status'], [400, 404, 422, 501], true)) {
+            $fallbackText = trim($body) . "\n\n📋 *{$buttonText}:* `{$code}`";
+            $txtResp = $this->sendText($chatId, $fallbackText, $options);
+            $txtResp['fallback'] = 'cta_copy_text';
+            return $txtResp;
+        }
+
+        return $resp;
+    }
+
     public function sendMedia(string $to, string $mediaType, string $mediaUrl, string $caption = '', array $options = []): array
     {
         $chatId = $this->formatChatId($to);

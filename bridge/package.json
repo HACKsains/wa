@@ -1,11 +1,14 @@
 {
   "name": "ilmuna-wa-bridge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
-  "description": "Ilmuna WA Bot Bridge: Baileys v7 Native Interactive Buttons (Pandawa-style) + Baileys VoIP Caller (cPanel Node.js App & PHP BridgeManager compatible)",
+  "description": "Ilmuna Ecosystem WA Bot Bridge (TypeScript): Baileys v7 Native Interactive Buttons (Pandawa-style) + Baileys VoIP Caller for SIAKAD, Margo One SSO, & Ilmuna Learn",
   "main": "app.cjs",
   "scripts": {
-    "start": "node app.cjs"
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node app.cjs",
+    "dev": "tsc -p tsconfig.json && node dist/index.js"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -16,5 +19,10 @@
     "node-datachannel": "^0.33.7",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.7.3"
   }
 }
