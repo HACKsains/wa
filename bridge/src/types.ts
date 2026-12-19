@@ -9,6 +9,8 @@
 
 export type ConnectionState = 'disconnected' | 'qr_pending' | 'connected' | 'idle';
 
+export type ButtonDeliveryMode = 'interactive_poll' | 'native_flow' | 'native_and_poll';
+
 export interface PhpBridgeEnvJson {
   port?: number;
   session?: string;
@@ -17,6 +19,7 @@ export interface PhpBridgeEnvJson {
   webhook_secret?: string;
   anti_call_enabled?: boolean;
   anti_call_voice_greeting_path?: string;
+  button_mode?: ButtonDeliveryMode;
   updated_at?: string;
 }
 
@@ -31,6 +34,7 @@ export interface BridgeConfig {
   webhookSecret: string;
   initialAntiCallEnabled: boolean;
   voiceGreetingPath: string;
+  initialButtonMode: ButtonDeliveryMode;
 }
 
 export interface RawInteractiveButtonInput {
@@ -80,7 +84,7 @@ export interface BridgeRuntimeSnapshot {
   version: string;
   language: 'typescript';
   engine: string;
-  interactive_mode: 'native_flow_buttons';
+  interactive_mode: ButtonDeliveryMode;
   ecosystem: string[];
   voip_ready: boolean;
   session: string;

@@ -13,12 +13,16 @@ import crypto from 'node:crypto';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
   buildCarouselPayload,
+  buildCtaCopyFallbackText,
   buildCtaCopyPayload,
   buildNativeButtonsPayloads,
   buildNativeListPayload,
+  buildPollButtonsPayloads,
+  buildPollListPayloads,
 } from './interactive.js';
 import type {
   BridgeConfig,
+  ButtonDeliveryMode,
   PassengerGlobal,
   RawCarouselCardInput,
   RawInteractiveButtonInput,
@@ -176,6 +180,16 @@ export function createBridgeHttpServers(
         });
       }
 
+      // 3E. Sinkron mode tombol Baileys live (`interactive_poll` | `native_flow` | `native_and_poll`)
+      if (method === 'POST' && pathname === '/api/config/button-mode') {
+        const cfg = await readJsonBody(req);
+        const applied = bridge.setButtonMode(String(cfg.mode ?? cfg.button_mode ?? 'interactive_poll'));
+        return sendJson(res, 200, {
+          success: true,
+          interactive_mode: applied,
+        });
+      }
+
       // Seluruh endpoint di bawah ini wajib WhatsApp terhubung
       if (!bridge.isConnected()) {
         return sendJson(res, 503, { error: `WhatsApp belum terhubung (status: ${bridge.getStatus()}).` });
@@ -199,59 +213,214 @@ export function createBridgeHttpServers(
         return sendJson(res, 200, { id: sent?.key?.id ?? null, status: 'sent' });
       }
 
-      // 5. Kirim Native Interactive Buttons (gaya PANDAWA: quick_reply / cta_url / cta_copy / cta_call)
+      const resolveButtonMode = (raw: unknown): ButtonDeliveryMode => {
+        const s = String(raw ?? '').trim().toLowerCase();
+        if (s === 'interactive_poll' || s === 'native_flow' || s === 'native_and_poll') {
+          return s;
+        }
+        return bridge.getButtonMode();
+      };
+
+      // 4B. Uji Diagnostik 3-Format (Teks Biasa + Native Flow v9 + Menu Klik Poll)
+      if (method === 'POST' && pathname === '/api/testDiagnostic') {
+        const diag = await bridge.sendDiagnosticSuite(String(body.chatId ?? body.phone ?? ''));
+        return sendJson(res, 200, { success: true, ...diag });
+      }
+
+      // 5. Kirim Tombol Interaktif (Native Poll 1-Klik / Native Flow PANDAWA v9 + Auto-Fallback)
       if (method === 'POST' && pathname === '/api/sendButtons') {
-        const payloads = buildNativeButtonsPayloads(
+        const targetJid = String(body.chatId ?? '');
+        const btnMode = resolveButtonMode(body.buttonMode);
+        const rawBtns = body.buttons as RawInteractiveButtonInput[] | undefined;
+
+        if (btnMode === 'interactive_poll') {
+          const payloads = buildPollButtonsPayloads(
+            body.header as string | undefined,
+            body.body as string | undefined,
+            rawBtns,
+            body.footer as string | undefined
+          );
+          let lastId: string | null = null;
+          for (const p of payloads) {
+            const sent = await bridge.sendMessage(targetJid, p);
+            if (sent?.key?.id) lastId = sent.key.id;
+          }
+          return sendJson(res, 200, {
+            id: lastId,
+            status: 'sent',
+            mode: 'interactive_poll',
+            count: payloads.length,
+          });
+        }
+
+        const nativePayloads = buildNativeButtonsPayloads(
           body.header as string | undefined,
           body.body as string | undefined,
-          body.buttons as RawInteractiveButtonInput[] | undefined,
+          rawBtns,
           body.footer as string | undefined
         );
         let lastId: string | null = null;
-        for (const p of payloads) {
-          const sent = await bridge.sendMessage(String(body.chatId ?? ''), p);
-          if (sent?.key?.id) lastId = sent.key.id;
+        let nativeFailed = false;
+        for (const p of nativePayloads) {
+          try {
+            const sent = await bridge.sendMessage(targetJid, p);
+            if (sent?.key?.id) lastId = sent.key.id;
+          } catch (err) {
+            nativeFailed = true;
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.warn(`[WA:FALLBACK] native_flow buttons ditolak (${errMsg}) -> fallback ke interactive_poll`);
+            break;
+          }
         }
+
+        if (nativeFailed || btnMode === 'native_and_poll') {
+          const pollPayloads = buildPollButtonsPayloads(
+            body.header as string | undefined,
+            body.body as string | undefined,
+            rawBtns,
+            body.footer as string | undefined
+          );
+          for (const p of pollPayloads) {
+            const sent = await bridge.sendMessage(targetJid, p);
+            if (sent?.key?.id) lastId = sent.key.id;
+          }
+          return sendJson(res, 200, {
+            id: lastId,
+            status: 'sent',
+            mode: nativeFailed ? 'interactive_poll_fallback' : 'native_and_poll',
+            count: pollPayloads.length,
+          });
+        }
+
         return sendJson(res, 200, {
           id: lastId,
           status: 'sent',
           mode: 'native_interactive_buttons',
-          count: payloads.length,
+          count: nativePayloads.length,
         });
       }
 
-      // 6. Kirim Native Single Select List Sheet (gaya PANDAWA dropdown menu)
+      // 6. Kirim Daftar Layanan (Native Poll 1-Klik / Native Single Select List Drawer PANDAWA)
       if (method === 'POST' && pathname === '/api/sendList') {
-        const payload = buildNativeListPayload(
-          body.header as string | undefined,
-          body.body as string | undefined,
-          (body.buttonLabel as string | undefined) ?? '📋 Pilih Layanan',
-          body.sections as RawListSectionInput[] | undefined,
-          body.footer as string | undefined
-        );
-        const sent = await bridge.sendMessage(String(body.chatId ?? ''), payload);
+        const targetJid = String(body.chatId ?? '');
+        const btnMode = resolveButtonMode(body.buttonMode);
+        const rawSections = body.sections as RawListSectionInput[] | undefined;
+        const btnLabel = (body.buttonLabel as string | undefined) ?? '📋 Pilih Layanan';
+
+        if (btnMode === 'interactive_poll') {
+          const payloads = buildPollListPayloads(
+            body.header as string | undefined,
+            body.body as string | undefined,
+            btnLabel,
+            rawSections,
+            body.footer as string | undefined
+          );
+          let lastId: string | null = null;
+          for (const p of payloads) {
+            const sent = await bridge.sendMessage(targetJid, p);
+            if (sent?.key?.id) lastId = sent.key.id;
+          }
+          return sendJson(res, 200, {
+            id: lastId,
+            status: 'sent',
+            mode: 'interactive_poll_list',
+            count: payloads.length,
+          });
+        }
+
+        let lastId: string | null = null;
+        let nativeFailed = false;
+        try {
+          const payload = buildNativeListPayload(
+            body.header as string | undefined,
+            body.body as string | undefined,
+            btnLabel,
+            rawSections,
+            body.footer as string | undefined
+          );
+          const sent = await bridge.sendMessage(targetJid, payload);
+          if (sent?.key?.id) lastId = sent.key.id;
+        } catch (err) {
+          nativeFailed = true;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.warn(`[WA:FALLBACK] native_flow list ditolak (${errMsg}) -> fallback ke interactive_poll`);
+        }
+
+        if (nativeFailed || btnMode === 'native_and_poll') {
+          const pollPayloads = buildPollListPayloads(
+            body.header as string | undefined,
+            body.body as string | undefined,
+            btnLabel,
+            rawSections,
+            body.footer as string | undefined
+          );
+          for (const p of pollPayloads) {
+            const sent = await bridge.sendMessage(targetJid, p);
+            if (sent?.key?.id) lastId = sent.key.id;
+          }
+          return sendJson(res, 200, {
+            id: lastId,
+            status: 'sent',
+            mode: nativeFailed ? 'interactive_poll_fallback' : 'native_and_poll',
+          });
+        }
+
         return sendJson(res, 200, {
-          id: sent?.key?.id ?? null,
+          id: lastId,
           status: 'sent',
           mode: 'native_single_select_list',
         });
       }
 
-      // 6B. Kirim Native CTA Copy Code Button (OTP Margo One SSO / VA Pembayaran GSM / NISN)
+      // 6B. Kirim Tombol Salin Kode (OTP Margo One SSO / VA Pembayaran GSM / NISN)
       if (method === 'POST' && pathname === '/api/sendCtaCopy') {
-        const payload = buildCtaCopyPayload(
-          body.header as string | undefined,
-          String(body.body ?? ''),
-          String(body.buttonText ?? '📋 Salin Kode'),
-          String(body.code ?? ''),
-          body.footer as string | undefined
-        );
-        const sent = await bridge.sendMessage(String(body.chatId ?? ''), payload);
-        return sendJson(res, 200, {
-          id: sent?.key?.id ?? null,
-          status: 'sent',
-          mode: 'native_cta_copy',
-        });
+        const targetJid = String(body.chatId ?? '');
+        const btnMode = resolveButtonMode(body.buttonMode);
+        const headerArg = body.header as string | undefined;
+        const bodyArg = String(body.body ?? '');
+        const btnTextArg = String(body.buttonText ?? '📋 Salin Kode');
+        const codeArg = String(body.code ?? '');
+        const footerArg = body.footer as string | undefined;
+
+        if (btnMode === 'interactive_poll') {
+          const sent = await bridge.sendMessage(
+            targetJid,
+            buildCtaCopyFallbackText(headerArg, bodyArg, btnTextArg, codeArg, footerArg)
+          );
+          return sendJson(res, 200, {
+            id: sent?.key?.id ?? null,
+            status: 'sent',
+            mode: 'cta_copy_formatted',
+          });
+        }
+
+        try {
+          const payload = buildCtaCopyPayload(headerArg, bodyArg, btnTextArg, codeArg, footerArg);
+          const sent = await bridge.sendMessage(targetJid, payload);
+          if (btnMode === 'native_and_poll') {
+            await bridge.sendMessage(
+              targetJid,
+              buildCtaCopyFallbackText(headerArg, bodyArg, btnTextArg, codeArg, footerArg)
+            );
+          }
+          return sendJson(res, 200, {
+            id: sent?.key?.id ?? null,
+            status: 'sent',
+            mode: 'native_cta_copy',
+          });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.warn(`[WA:FALLBACK] native cta_copy ditolak (${errMsg}) -> fallback teks kode salin`);
+          const sent = await bridge.sendMessage(
+            targetJid,
+            buildCtaCopyFallbackText(headerArg, bodyArg, btnTextArg, codeArg, footerArg)
+          );
+          return sendJson(res, 200, {
+            id: sent?.key?.id ?? null,
+            status: 'sent',
+            mode: 'cta_copy_fallback',
+          });
+        }
       }
 
       // 6C. Kirim Native Carousel Cards (Showcase Portal Learn / SIAKAD / SSO)

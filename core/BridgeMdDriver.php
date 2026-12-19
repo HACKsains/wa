@@ -28,6 +28,7 @@ class BridgeMdDriver implements TransportInterface
     private string $session;
     private string $webhookSecret;
     private string $flavor;
+    private string $buttonMode;
     private bool $dryRun;
 
     /** @var callable|null */
@@ -39,12 +40,16 @@ class BridgeMdDriver implements TransportInterface
         $rawSess = trim((string)($config['session'] ?? ''));
         $rawSec  = trim((string)($config['webhook_secret'] ?? ''));
         $rawFlav = strtolower(trim((string)($config['flavor'] ?? '')));
+        $rawBtn  = strtolower(trim((string)($config['button_mode'] ?? 'interactive_poll')));
 
         $this->baseUrl       = rtrim($rawBase !== '' ? $rawBase : WA_BRIDGE_BASE_URL, '/');
         $this->apiKey        = trim((string)($config['api_key'] ?? $config['api_token'] ?? WA_BRIDGE_API_KEY));
         $this->session       = $rawSess !== '' ? $rawSess : WA_BRIDGE_SESSION;
         $this->webhookSecret = $rawSec !== '' ? $rawSec : WA_BRIDGE_WEBHOOK_SECRET;
         $this->flavor        = $rawFlav !== '' ? $rawFlav : WA_BRIDGE_FLAVOR;
+        $this->buttonMode    = in_array($rawBtn, ['interactive_poll', 'native_flow', 'native_and_poll'], true)
+            ? $rawBtn
+            : 'interactive_poll';
         $this->dryRun        = (bool)($config['dry_run'] ?? WA_DRY_RUN)
             || str_starts_with($this->baseUrl, 'dry-run://');
         $this->httpClient    = $httpClient;
@@ -231,6 +236,7 @@ class BridgeMdDriver implements TransportInterface
             return $this->errorResult('Tujuan chatId tidak valid untuk sendButtons.');
         }
 
+        $maxTitleLen = $this->buttonMode === 'interactive_poll' ? 60 : 24;
         $cleanButtons = [];
         foreach (array_values($buttons) as $idx => $btn) {
             if (!is_array($btn) || empty($btn['title'])) {
@@ -238,7 +244,7 @@ class BridgeMdDriver implements TransportInterface
             }
             $cleanButtons[] = [
                 'id'    => (string)($btn['id'] ?? ('BTN_' . ($idx + 1))),
-                'title' => wa_truncate((string)$btn['title'], 24),
+                'title' => wa_truncate((string)$btn['title'], $maxTitleLen),
             ];
         }
 
@@ -247,12 +253,13 @@ class BridgeMdDriver implements TransportInterface
         }
 
         $payload = [
-            'session' => $this->session,
-            'chatId'  => $chatId,
-            'header'  => isset($options['header']) ? (string)$options['header'] : null,
-            'body'    => $body,
-            'footer'  => (string)($options['footer'] ?? 'Ilmuna Learn · Asisten Resmi Sekolah'),
-            'buttons' => $cleanButtons,
+            'session'    => $this->session,
+            'chatId'     => $chatId,
+            'buttonMode' => $this->buttonMode,
+            'header'     => isset($options['header']) ? (string)$options['header'] : null,
+            'body'       => $body,
+            'footer'     => (string)($options['footer'] ?? 'Ilmuna Learn · Asisten Resmi Sekolah'),
+            'buttons'    => $cleanButtons,
         ];
 
         $resp = $this->dispatchBridge('POST', '/api/sendButtons', $payload);
@@ -311,6 +318,7 @@ class BridgeMdDriver implements TransportInterface
         $payload = [
             'session'     => $this->session,
             'chatId'      => $chatId,
+            'buttonMode'  => $this->buttonMode,
             'header'      => isset($options['header']) ? (string)$options['header'] : null,
             'body'        => $body,
             'footer'      => (string)($options['footer'] ?? 'Ilmuna Learn · Asisten Resmi Sekolah'),
@@ -352,12 +360,13 @@ class BridgeMdDriver implements TransportInterface
         }
 
         $payload = [
-            'session' => $this->session,
-            'chatId'  => $chatId,
-            'header'  => isset($options['header']) ? (string)$options['header'] : null,
-            'body'    => $body,
-            'footer'  => (string)($options['footer'] ?? 'Ilmuna Learn · Asisten Resmi Sekolah'),
-            'buttons' => [
+            'session'    => $this->session,
+            'chatId'     => $chatId,
+            'buttonMode' => $this->buttonMode,
+            'header'     => isset($options['header']) ? (string)$options['header'] : null,
+            'body'       => $body,
+            'footer'     => (string)($options['footer'] ?? 'Ilmuna Learn · Asisten Resmi Sekolah'),
+            'buttons'    => [
                 [
                     'type'  => 'url',
                     'title' => wa_truncate($buttonText, 24),
@@ -394,6 +403,7 @@ class BridgeMdDriver implements TransportInterface
         $payload = [
             'session'    => $this->session,
             'chatId'     => $chatId,
+            'buttonMode' => $this->buttonMode,
             'header'     => isset($options['header']) ? (string)$options['header'] : null,
             'body'       => $body,
             'footer'     => (string)($options['footer'] ?? 'Ilmuna Ekosistem · Margo One SSO'),
@@ -537,6 +547,30 @@ class BridgeMdDriver implements TransportInterface
         return $this->dispatchBridge('POST', '/api/config/anti-call', [
             'session' => $this->session,
             'enabled' => $enabled,
+        ]);
+    }
+
+    public function syncButtonMode(string $mode): array
+    {
+        $clean = in_array($mode, ['interactive_poll', 'native_flow', 'native_and_poll'], true)
+            ? $mode
+            : 'interactive_poll';
+        $this->buttonMode = $clean;
+        return $this->dispatchBridge('POST', '/api/config/button-mode', [
+            'session' => $this->session,
+            'mode'    => $clean,
+        ]);
+    }
+
+    public function sendDiagnosticTest(string $to): array
+    {
+        $chatId = $this->formatChatId($to);
+        if ($chatId === '') {
+            return $this->errorResult('Nomor WA tujuan uji diagnostik tidak valid.');
+        }
+        return $this->dispatchBridge('POST', '/api/testDiagnostic', [
+            'session' => $this->session,
+            'chatId'  => $chatId,
         ]);
     }
 

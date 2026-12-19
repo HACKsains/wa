@@ -13,6 +13,7 @@
  * ==============================================================================
  */
 
+import crypto from 'node:crypto';
 import {
   getInteractiveResponse,
   type AnyMessageContent,
@@ -262,6 +263,188 @@ export function buildCarouselPayload(
       carousel: { cards },
     },
   };
+}
+
+/**
+ * Normalisasi opsi Poll WhatsApp: unik, tidak kosong, panjang maks 100 karakter,
+ * dan minimal 2 opsi (syarat wajib protokol Poll WhatsApp!).
+ */
+function ensureValidPollOptions(rawOptions: string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const item of rawOptions) {
+    const clean = String(item ?? '').trim().slice(0, 100);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+    if (unique.length >= 12) break;
+  }
+  if (unique.length === 1) {
+    const fallbackOpt = unique[0].toLowerCase().includes('menu utama') ? '📞 Hubungi Admin' : '📋 Menu Utama';
+    if (!seen.has(fallbackOpt.toLowerCase())) {
+      unique.push(fallbackOpt);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Bangun payload Menu Klik Native Poll WhatsApp (100% tampil & 1-klik di SEMUA Android, iOS, Desktop, & Web,
+ * ZERO ketik perintah manual!). Jika terdapat tombol CTA (URL/Salin Kode/Telepon), langsung format rapi
+ * sehingga pengguna dapat klik tautan / salin kode 1-tap tanpa hilang di WA Android/iOS.
+ */
+export function buildPollButtonsPayloads(
+  header: string | null | undefined,
+  body: string | null | undefined,
+  rawButtons: RawInteractiveButtonInput[] | undefined,
+  footer: string | null | undefined
+): AnyMessageContent[] {
+  const cleanHeader = header && String(header).trim() !== '' ? String(header).trim() : '';
+  const cleanBody = String(body ?? '').trim() || 'Silakan pilih layanan di bawah ini:';
+  const cleanFooter = footer && String(footer).trim() !== '' ? String(footer).trim() : '';
+
+  const quickLabels: string[] = [];
+  const ctaLines: string[] = [];
+
+  for (const btn of Array.isArray(rawButtons) ? rawButtons : []) {
+    if (!btn || typeof btn !== 'object') continue;
+    const label = String(btn.title ?? btn.text ?? '').trim();
+    if (!label) continue;
+
+    if (btn.type === 'url' || btn.type === 'cta_url' || btn.url) {
+      const url = String(btn.url ?? '').trim();
+      if (url) ctaLines.push(`🔗 *${label}:*\n${url}`);
+    } else if (btn.type === 'copy' || btn.type === 'cta_copy' || btn.code) {
+      const code = String(btn.code ?? '').trim();
+      if (code) ctaLines.push(`📋 *${label}:* \`${code}\``);
+    } else if (btn.type === 'call' || btn.type === 'cta_call') {
+      const phone = String(btn.phoneNumber ?? '').trim();
+      if (phone) ctaLines.push(`📞 *${label}:* ${phone}`);
+    } else {
+      quickLabels.push(label);
+    }
+  }
+
+  const payloads: AnyMessageContent[] = [];
+  const fullTextParts: string[] = [];
+  if (cleanHeader) fullTextParts.push(`*${cleanHeader}*`);
+  fullTextParts.push(cleanBody);
+  if (ctaLines.length > 0) fullTextParts.push(ctaLines.join('\n\n'));
+  if (cleanFooter) fullTextParts.push(`_${cleanFooter}_`);
+  const fullFormattedText = fullTextParts.join('\n\n');
+
+  const pollOptions = ensureValidPollOptions(quickLabels);
+
+  if (pollOptions.length >= 2) {
+    // Jika hanya quick-reply (tanpa link CTA) & total teks muat dalam judul Poll (<= 240 karakter),
+    // kirim 1 gelembung Native Poll yang sangat bersih & ringkas!
+    const compactTitle = cleanHeader ? `${cleanHeader}\n${cleanBody}` : cleanBody;
+    if (ctaLines.length === 0 && compactTitle.length <= 240) {
+      payloads.push({
+        poll: {
+          name: compactTitle,
+          values: pollOptions,
+          selectableCount: 1,
+          messageSecret: crypto.randomBytes(32),
+        },
+      });
+    } else {
+      payloads.push({ text: fullFormattedText });
+      payloads.push({
+        poll: {
+          name: '👇 Ketuk salah satu layanan di bawah ini:',
+          values: pollOptions,
+          selectableCount: 1,
+          messageSecret: crypto.randomBytes(32),
+        },
+      });
+    }
+  } else {
+    payloads.push({ text: fullFormattedText });
+  }
+
+  return payloads;
+}
+
+/**
+ * Bangun payload Menu Daftar Layanan berbasis Native Poll (1-klik untuk seluruh menu Learn · SIAKAD · SSO)
+ */
+export function buildPollListPayloads(
+  header: string | null | undefined,
+  body: string | null | undefined,
+  buttonLabel: string | null | undefined,
+  rawSections: RawListSectionInput[] | undefined,
+  footer: string | null | undefined
+): AnyMessageContent[] {
+  const cleanHeader = header && String(header).trim() !== '' ? String(header).trim() : '';
+  const cleanBody = String(body ?? '').trim() || 'Silakan pilih layanan melalui menu di bawah ini:';
+  const cleanFooter = footer && String(footer).trim() !== '' ? String(footer).trim() : '';
+  const cleanTrigger = String(buttonLabel ?? '📋 Pilih Layanan').trim();
+
+  const rowTitles: string[] = [];
+  for (const sec of Array.isArray(rawSections) ? rawSections : []) {
+    if (!sec || !Array.isArray(sec.rows)) continue;
+    for (const row of sec.rows) {
+      if (!row || !row.title) continue;
+      rowTitles.push(String(row.title).trim());
+    }
+  }
+
+  const pollOptions = ensureValidPollOptions(rowTitles);
+  if (pollOptions.length < 2) {
+    return [{ text: cleanHeader ? `*${cleanHeader}*\n\n${cleanBody}` : cleanBody }];
+  }
+
+  const compactTitle = cleanHeader ? `${cleanHeader}\n${cleanBody}` : cleanBody;
+  if (compactTitle.length <= 240) {
+    return [
+      {
+        poll: {
+          name: compactTitle,
+          values: pollOptions,
+          selectableCount: 1,
+          messageSecret: crypto.randomBytes(32),
+        },
+      },
+    ];
+  }
+
+  const textParts: string[] = [];
+  if (cleanHeader) textParts.push(`*${cleanHeader}*`);
+  textParts.push(cleanBody);
+  if (cleanFooter) textParts.push(`_${cleanFooter}_`);
+
+  return [
+    { text: textParts.join('\n\n') },
+    {
+      poll: {
+        name: `👇 ${cleanTrigger} (ketuk langsung):`,
+        values: pollOptions,
+        selectableCount: 1,
+        messageSecret: crypto.randomBytes(32),
+      },
+    },
+  ];
+}
+
+/**
+ * Bangun teks salin cepat (OTP / VA GSM / NISN) untuk mode `interactive_poll` atau fallback CTA Copy
+ */
+export function buildCtaCopyFallbackText(
+  header: string | null | undefined,
+  body: string,
+  buttonText: string,
+  code: string,
+  footer: string | null | undefined
+): AnyMessageContent {
+  const parts: string[] = [];
+  if (header && String(header).trim() !== '') parts.push(`*${String(header).trim()}*`);
+  if (String(body || '').trim() !== '') parts.push(String(body).trim());
+  parts.push(`📋 *${String(buttonText || 'Salin Kode').trim()}:*\n\`${String(code || '').trim()}\``);
+  if (footer && String(footer).trim() !== '') parts.push(`_${String(footer).trim()}_`);
+  return { text: parts.join('\n\n') };
 }
 
 /**

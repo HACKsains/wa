@@ -57,6 +57,10 @@ export function loadBridgeConfig() {
         ? process.env.BRIDGE_ANTI_CALL !== '0'
         : (phpCfg.anti_call_enabled !== undefined ? Boolean(phpCfg.anti_call_enabled) : true);
     const voiceGreetingPath = pickNonEmpty(process.env.BRIDGE_VOIP_GREETING_AUDIO, phpCfg.anti_call_voice_greeting_path);
+    const rawButtonMode = pickNonEmpty(process.env.BRIDGE_BUTTON_MODE, phpCfg.button_mode, 'interactive_poll').toLowerCase();
+    const initialButtonMode = rawButtonMode === 'native_flow' || rawButtonMode === 'native_and_poll'
+        ? rawButtonMode
+        : 'interactive_poll';
     return {
         bridgeDir: BRIDGE_DIR,
         runtimeDir: RUNTIME_DIR,
@@ -68,5 +72,6 @@ export function loadBridgeConfig() {
         webhookSecret,
         initialAntiCallEnabled,
         voiceGreetingPath,
+        initialButtonMode,
     };
 }

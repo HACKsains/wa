@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BridgeConfig, PhpBridgeEnvJson } from './types.js';
+import type { BridgeConfig, ButtonDeliveryMode, PhpBridgeEnvJson } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +72,16 @@ export function loadBridgeConfig(): BridgeConfig {
     phpCfg.anti_call_voice_greeting_path
   );
 
+  const rawButtonMode = pickNonEmpty(
+    process.env.BRIDGE_BUTTON_MODE,
+    phpCfg.button_mode,
+    'interactive_poll'
+  ).toLowerCase();
+  const initialButtonMode: ButtonDeliveryMode =
+    rawButtonMode === 'native_flow' || rawButtonMode === 'native_and_poll'
+      ? rawButtonMode
+      : 'interactive_poll';
+
   return {
     bridgeDir: BRIDGE_DIR,
     runtimeDir: RUNTIME_DIR,
@@ -83,5 +93,6 @@ export function loadBridgeConfig(): BridgeConfig {
     webhookSecret,
     initialAntiCallEnabled,
     voiceGreetingPath,
+    initialButtonMode,
   };
 }

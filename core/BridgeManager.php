@@ -1264,6 +1264,7 @@ class BridgeManager
                 'webhook_url'       => $this->resolveWebhookUrl(),
                 'webhook_secret'    => $this->webhookSecret,
                 'anti_call_enabled' => wa_get_setting('anti_call_enabled', '1', $this->pdo) === '1',
+                'button_mode'       => (string)wa_get_setting('wa_md_button_mode', 'interactive_poll', $this->pdo),
                 'updated_at'        => date('Y-m-d H:i:s'),
             ];
             $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);

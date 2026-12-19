@@ -36,11 +36,29 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
             $act = strtolower(trim((string)($body['action'] ?? '')));
 
             if ($act === 'save_driver_mode') {
-                $mode   = in_array($body['wa_driver'] ?? '', ['hybrid', 'cloud_api', 'md_bridge'], true) ? (string)$body['wa_driver'] : 'hybrid';
-                $flavor = in_array($body['wa_bridge_flavor'] ?? '', ['generic', 'gowa', 'waha', 'whapi', 'fonnte'], true) ? (string)$body['wa_bridge_flavor'] : 'generic';
+                $mode    = in_array($body['wa_driver'] ?? '', ['hybrid', 'cloud_api', 'md_bridge'], true) ? (string)$body['wa_driver'] : 'hybrid';
+                $flavor  = in_array($body['wa_bridge_flavor'] ?? '', ['generic', 'gowa', 'waha', 'whapi', 'fonnte'], true) ? (string)$body['wa_bridge_flavor'] : 'generic';
+                $btnMode = in_array($body['wa_md_button_mode'] ?? '', ['interactive_poll', 'native_flow', 'native_and_poll'], true)
+                    ? (string)$body['wa_md_button_mode']
+                    : 'interactive_poll';
                 wa_set_setting('wa_driver', $mode, $pdo);
                 wa_set_setting('wa_bridge_flavor', $flavor, $pdo);
-                wa_json_response(true, "Mode transport diperbarui ke {$mode} (flavor: {$flavor}).", ['wa_driver' => $mode, 'wa_bridge_flavor' => $flavor]);
+                wa_set_setting('wa_md_button_mode', $btnMode, $pdo);
+
+                // Sinkronkan mode tombol live ke bridge Baileys & bridge.env.json tanpa perlu restart!
+                $mgr = new BridgeManager($pdo);
+                $mgr->syncRuntimeConfigFile();
+                $transport = TransportFactory::create($pdo);
+                $bridgeDrv = $transport->getBridgeDriver();
+                if ($bridgeDrv !== null) {
+                    $bridgeDrv->syncButtonMode($btnMode);
+                }
+
+                wa_json_response(true, "Mode diperbarui ({$mode} · tombol Baileys: {$btnMode}).", [
+                    'wa_driver'         => $mode,
+                    'wa_bridge_flavor'  => $flavor,
+                    'wa_md_button_mode' => $btnMode,
+                ]);
             }
 
             if ($act === 'save_device') {
@@ -135,18 +153,51 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                 if ($to === '') {
                     wa_json_response(false, 'Masukkan nomor WA tujuan yang valid (contoh: 081234567890).', [], 422);
                 }
+                $testButtons = [
+                    ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'],
+                    ['id' => 'MENU_MAIN', 'title' => '📋 Buka Menu Utama'],
+                    ['id' => 'MENU_CONTACT_ADMIN', 'title' => '📞 Hubungi Admin'],
+                ];
+                // Simpan peta tombol uji ke wa_sessions agar klik 1-tap langsung membuka submenu!
+                $ctxJson = json_encode(['last_button_map' => $testButtons], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                $pdo->prepare(
+                    'INSERT INTO wa_sessions (phone_e164, current_state, selected_child_id, context_json, expires_at)
+                     VALUES (:p, "TEST_MENU", NULL, :ctx, DATE_ADD(NOW(), INTERVAL 60 MINUTE))
+                     ON DUPLICATE KEY UPDATE current_state = VALUES(current_state), context_json = VALUES(context_json), expires_at = VALUES(expires_at)'
+                )->execute([':p' => $to, ':ctx' => $ctxJson]);
+
                 $transport = TransportFactory::create($pdo);
                 $res = $transport->sendButtons(
                     $to,
-                    "Assalamu'alaikum! Ini adalah uji *Tombol Interaktif Native (gaya PANDAWA)* dari *Ilmuna WA Bot* (Baileys v7 + Baileys VoIP). Silakan tekan tombol di bawah tanpa mengetik perintah teks:",
-                    [
-                        ['id' => 'MENU_ECOSYSTEM_DRAWER', 'title' => '🗂️ Layanan Lengkap'],
-                        ['id' => 'MENU_MAIN', 'title' => '📋 Buka Menu Utama'],
-                        ['id' => 'MENU_CONTACT_ADMIN', 'title' => '📞 Hubungi Admin'],
-                    ],
-                    ['header' => 'Uji Tombol Interaktif WA Bot', 'footer' => 'Ilmuna WA Bot · Baileys v7 + VoIP']
+                    "Assalamu'alaikum! Ini uji *Menu Interaktif 1-Klik* dari *Ilmuna WA Bot* (Baileys v7 + VoIP). Ketuk salah satu opsi di bawah tanpa mengetik perintah:",
+                    $testButtons,
+                    ['header' => 'Uji Menu Interaktif Ilmuna', 'footer' => 'Ilmuna WA Bot · Baileys v7 + VoIP']
                 );
-                wa_json_response((bool)$res['success'], $res['success'] ? "Pesan uji terkirim via {$res['driver']}!" : ('Gagal kirim: ' . ($res['error'] ?? 'Error')), $res);
+                $usedMode = is_array($res['raw'] ?? null) ? (string)($res['raw']['mode'] ?? '') : '';
+                $suffix = $usedMode !== '' ? " (mode: {$usedMode})" : '';
+                wa_json_response((bool)$res['success'], $res['success'] ? "Pesan uji terkirim via {$res['driver']}{$suffix}!" : ('Gagal kirim: ' . ($res['error'] ?? 'Error')), $res);
+            }
+
+            if ($act === 'test_diagnostic_3way') {
+                $to = wa_normalize_phone((string)($body['phone'] ?? ''));
+                if ($to === '') {
+                    wa_json_response(false, 'Masukkan nomor WA tujuan yang valid (contoh: 081234567890).', [], 422);
+                }
+                $transport = TransportFactory::create($pdo);
+                $bridgeDrv = $transport->getBridgeDriver();
+                if ($bridgeDrv === null) {
+                    wa_json_response(false, 'Bridge Baileys tidak dikonfigurasi.', [], 503);
+                }
+                $res = $bridgeDrv->sendDiagnosticTest($to);
+                $raw = is_array($res['raw'] ?? null) ? $res['raw'] : [];
+                $r = is_array($raw['results'] ?? null) ? $raw['results'] : [];
+                $summary = sprintf(
+                    '1/3 Teks: %s · 2/3 Native Flow v9: %s · 3/3 Poll Klik: %s — Cek HP Anda & Log Baileys!',
+                    !empty($r['plain_text']['ok']) ? 'TERKIRIM' : ('GAGAL (' . ($r['plain_text']['error'] ?? '?') . ')'),
+                    !empty($r['native_flow_v9']['ok']) ? 'TERKIRIM' : ('DITOLAK (' . ($r['native_flow_v9']['error'] ?? '?') . ')'),
+                    !empty($r['interactive_poll']['ok']) ? 'TERKIRIM' : ('GAGAL (' . ($r['interactive_poll']['error'] ?? '?') . ')')
+                );
+                wa_json_response((bool)$res['success'], $res['success'] ? $summary : ('Uji diagnostik gagal: ' . ($res['error'] ?? 'Error')), $res);
             }
 
             if ($act === 'delete_device') {
@@ -172,10 +223,11 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
         )->fetchAll(PDO::FETCH_ASSOC);
 
         wa_json_response(true, 'Data device berhasil dimuat.', [
-            'devices'          => $devices,
-            'wa_driver'        => (string)wa_get_setting('wa_driver', WA_DRIVER, $pdo),
-            'wa_bridge_flavor' => (string)wa_get_setting('wa_bridge_flavor', WA_BRIDGE_FLAVOR, $pdo),
-            'webhook_url'      => rtrim(BASE_URL, '/') . '/webhook',
+            'devices'           => $devices,
+            'wa_driver'         => (string)wa_get_setting('wa_driver', WA_DRIVER, $pdo),
+            'wa_bridge_flavor'  => (string)wa_get_setting('wa_bridge_flavor', WA_BRIDGE_FLAVOR, $pdo),
+            'wa_md_button_mode' => (string)wa_get_setting('wa_md_button_mode', 'interactive_poll', $pdo),
+            'webhook_url'       => rtrim(BASE_URL, '/') . '/webhook',
             'verify_token'     => WA_CLOUD_VERIFY_TOKEN,
             'environment'      => $env,
             'bridge_status'    => $bridgeSt,
@@ -425,10 +477,13 @@ require_once BASE_PATH . '/includes/header.php';
         <div class="ilmuna-card">
             <div class="ilmuna-card-body">
                 <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;display:block;margin-bottom:10px;">4. Uji Kirim Pesan &amp; Log Live Baileys</strong>
-                <div style="display:flex;gap:8px;margin-bottom:12px;">
-                    <input type="text" id="testTargetPhone" class="form-control" placeholder="Nomor WA tujuan uji (0812xxxxxxxx)">
+                <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+                    <input type="text" id="testTargetPhone" class="form-control" style="flex:1;min-width:170px;" placeholder="Nomor WA tujuan uji (0812xxxxxxxx)">
                     <button type="button" class="btn btn-primary" id="btnSendTestWa" style="white-space:nowrap;">
                         <iconify-icon icon="solar:plain-3-bold" width="17"></iconify-icon> Kirim Uji
+                    </button>
+                    <button type="button" class="btn btn-gold" id="btnSendDiagWa" style="white-space:nowrap;" title="Kirim 3 format sekaligus (Teks, Native Flow v9, Poll Klik) untuk cek tampilan di HP">
+                        <iconify-icon icon="solar:bug-bold" width="16"></iconify-icon> Uji 3 Format
                     </button>
                 </div>
 
@@ -472,6 +527,11 @@ require_once BASE_PATH . '/includes/header.php';
                     <option value="whapi">Whapi.cloud (HTTP Gateway cPanel)</option>
                     <option value="fonnte">Fonnte API (HTTP Gateway cPanel)</option>
                     <option value="waha">WAHA HTTP API</option>
+                </select>
+                <select id="selMdButtonMode" class="ilmuna-select" aria-label="Mode Tombol Interaktif Baileys">
+                    <option value="interactive_poll">Tombol Baileys: Menu Klik Poll Native (100% Tampil di Android/iOS, Zero Ketik)</option>
+                    <option value="native_flow">Tombol Baileys: Native Flow v9 PANDAWA (Auto-Fallback Poll)</option>
+                    <option value="native_and_poll">Tombol Baileys: Ganda (Native Flow + Poll Klik)</option>
                 </select>
                 <button type="button" class="ilmuna-nav-btn ilmuna-nav-btn--gold" id="btnSaveDriverMode">
                     <iconify-icon icon="solar:disk-bold" width="16"></iconify-icon>
@@ -889,6 +949,8 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('cntDevTab').textContent = devicesList.length;
         document.getElementById('selDriverMode').value = d.wa_driver || 'hybrid';
         document.getElementById('selBridgeFlavor').value = d.wa_bridge_flavor || 'generic';
+        const selBtnMode = document.getElementById('selMdButtonMode');
+        if (selBtnMode) selBtnMode.value = d.wa_md_button_mode || 'interactive_poll';
         document.getElementById('webhookUrlBox').textContent = d.webhook_url;
         document.getElementById('verifyTokenBox').textContent = d.verify_token;
         document.getElementById('cronInstaller').value = d.cron_commands.installer;
@@ -903,6 +965,13 @@ document.addEventListener('DOMContentLoaded', function () {
         renderReadiness(env, d.bridge_status, d.install_status);
         if (d.install_status && (d.install_status.status === 'running' || d.install_status.installer_alive)) {
             startInstallPolling();
+        }
+        if (d.bridge_status && d.bridge_status.running && cachedLogs.bridge && currentLogMode === 'installer') {
+            currentLogMode = 'bridge';
+            document.querySelectorAll('#logSwitchPills .ilmuna-pill-btn').forEach(b => {
+                b.classList.toggle('is-active', b.dataset.log === 'bridge');
+            });
+            renderLogConsole();
         }
         // Jika Baileys sudah aktif & menunggu scan QR, tampilkan QR langsung tanpa perlu klik ulang!
         if (d.bridge_status && d.bridge_status.running && d.bridge_status.wa_status === 'qr_pending' && !qrPollTimer) {
@@ -1061,11 +1130,27 @@ document.addEventListener('DOMContentLoaded', function () {
         res.success ? Ilmuna.success('Pesan Uji Terkirim', res.message) : Ilmuna.error('Gagal Kirim', res.message);
     });
 
+    const btnDiag = document.getElementById('btnSendDiagWa');
+    if (btnDiag) {
+        btnDiag.addEventListener('click', async function () {
+            const phone = document.getElementById('testTargetPhone').value.trim();
+            this.disabled = true;
+            try {
+                const res = await WaPanel.post('?ajax=1', { action: 'test_diagnostic_3way', phone });
+                res.success ? Ilmuna.info('Hasil Uji 3 Format', res.message) : Ilmuna.error('Gagal Uji', res.message);
+                document.getElementById('btnLoadLogs').click();
+            } finally {
+                this.disabled = false;
+            }
+        });
+    }
+
     document.getElementById('btnSaveDriverMode').addEventListener('click', async () => {
         const res = await WaPanel.post('?ajax=1', {
             action: 'save_driver_mode',
             wa_driver: document.getElementById('selDriverMode').value,
-            wa_bridge_flavor: document.getElementById('selBridgeFlavor').value
+            wa_bridge_flavor: document.getElementById('selBridgeFlavor').value,
+            wa_md_button_mode: document.getElementById('selMdButtonMode') ? document.getElementById('selMdButtonMode').value : 'interactive_poll'
         });
         res.success ? Ilmuna.success('Mode Tersimpan', res.message) : Ilmuna.error('Gagal', res.message);
     });

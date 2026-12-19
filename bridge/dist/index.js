@@ -69,7 +69,7 @@ console.info = (...args) => {
     }
     origInfo(...args);
 };
-export { buildCarouselPayload, buildCtaCopyPayload, buildNativeButtonsPayloads, buildNativeListPayload, parseIncomingInteractive, } from './interactive.js';
+export { buildCarouselPayload, buildCtaCopyFallbackText, buildCtaCopyPayload, buildNativeButtonsPayloads, buildNativeListPayload, buildPollButtonsPayloads, buildPollListPayloads, parseIncomingInteractive, } from './interactive.js';
 export { LidMapper } from './stores.js';
 export { VoipCallService } from './voip.js';
 export { WhatsAppBridge } from './whatsapp.js';
@@ -121,7 +121,7 @@ async function stopStaleLocalDuplicate(config) {
 export function bootstrapBridge() {
     const config = loadBridgeConfig();
     attachFileLogTee(config.runtimeDir);
-    console.log(`[Ilmuna WA Bridge TS] Booting v2.1.0 (session=${config.session}, webhook=${config.webhookUrl}, antiCall=${config.initialAntiCallEnabled})`);
+    console.log(`[Ilmuna WA Bridge TS] Booting v2.2.0 (session=${config.session}, webhook=${config.webhookUrl}, antiCall=${config.initialAntiCallEnabled}, buttonMode=${config.initialButtonMode})`);
     const webhook = new WebhookForwarder(config);
     const bridge = new WhatsAppBridge(config, webhook);
     let servers = [];

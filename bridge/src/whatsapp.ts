@@ -12,6 +12,7 @@
  * ==============================================================================
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -21,7 +22,6 @@ import {
   fetchLatestBaileysVersion,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
-  getBizNodeForMessage,
   makeCacheableSignalKeyStore,
   makeWASocket,
   prepareWAMessageMedia,
@@ -37,6 +37,7 @@ import {
 import { parseIncomingInteractive } from './interactive.js';
 import {
   BoundedGroupKeyStore,
+  BoundedIdSet,
   BoundedMessageStore,
   createBoundedRetryCache,
   LidMapper,
@@ -44,6 +45,7 @@ import {
 import type {
   BridgeConfig,
   BridgeRuntimeSnapshot,
+  ButtonDeliveryMode,
   ConnectedMeInfo,
   ConnectionState,
   PassengerGlobal,
@@ -57,11 +59,13 @@ export class WhatsAppBridge {
   private readonly retryCache = createBoundedRetryCache(1000);
   private readonly messageStore = new BoundedMessageStore(1000);
   private readonly groupKeys = new BoundedGroupKeyStore(500);
+  private readonly recentOutgoingIds = new BoundedIdSet(250);
   public readonly lidMapper = new LidMapper(2000);
   public readonly voip: VoipCallService;
 
   private sock: WASocket | null = null;
   private status: ConnectionState = 'disconnected';
+  private buttonMode: ButtonDeliveryMode;
   private latestQrRaw: string | null = null;
   private latestQrDataUrl: string | null = null;
   private connectedMe: ConnectedMeInfo | null = null;
@@ -73,12 +77,26 @@ export class WhatsAppBridge {
   constructor(config: BridgeConfig, webhook: WebhookForwarder) {
     this.config = config;
     this.webhook = webhook;
+    this.buttonMode = config.initialButtonMode;
     this.voip = new VoipCallService({
       antiCallEnabled: config.initialAntiCallEnabled,
       voiceGreetingPath: config.voiceGreetingPath,
       lidMapper: this.lidMapper,
       webhook: this.webhook,
     });
+  }
+
+  getButtonMode(): ButtonDeliveryMode {
+    return this.buttonMode;
+  }
+
+  setButtonMode(mode: string): ButtonDeliveryMode {
+    const clean = String(mode || '').trim().toLowerCase();
+    if (clean === 'native_flow' || clean === 'native_and_poll' || clean === 'interactive_poll') {
+      this.buttonMode = clean;
+      console.log(`[WA:${this.config.session}] Mode tombol diubah live ke: ${this.buttonMode}`);
+    }
+    return this.buttonMode;
   }
 
   getSocket(): WASocket | null {
@@ -97,10 +115,10 @@ export class WhatsAppBridge {
     const isPassenger = typeof (globalThis as unknown as PassengerGlobal).PhusionPassenger !== 'undefined';
     return {
       app: 'ilmuna-wa-bridge',
-      version: '2.1.0',
+      version: '2.2.0',
       language: 'typescript',
       engine: 'baileys@7 + baileys-voip',
-      interactive_mode: 'native_flow_buttons',
+      interactive_mode: this.buttonMode,
       ecosystem: ['ilmuna-learn', 'ilmuna-siakad', 'margo-one-sso', 'guardian-dome'],
       voip_ready: this.voip.isVoipReady(),
       session: this.config.session,
@@ -135,7 +153,10 @@ export class WhatsAppBridge {
       try {
         this.sock.ev.removeAllListeners('connection.update');
         this.sock.ev.removeAllListeners('messages.upsert');
+        this.sock.ev.removeAllListeners('messages.update');
         this.sock.ev.removeAllListeners('creds.update');
+        this.sock.ev.removeAllListeners('contacts.upsert');
+        this.sock.ev.removeAllListeners('contacts.update');
       } catch {
         // Non-blocking cleanup
       }
@@ -161,6 +182,30 @@ export class WhatsAppBridge {
     });
 
     this.sock = activeSock;
+
+    // Telemetri ACK & Receipt langsung ke bridge.log (diagnosa instan NACK 405/463/479 & bukti pesan sampai ke HP!)
+    const wsAny = activeSock.ws as unknown as {
+      on?: (event: string, fn: (node: BinaryNode) => void) => void;
+    };
+    if (typeof wsAny?.on === 'function') {
+      wsAny.on('CB:ack,class:message', (node: BinaryNode) => {
+        const id = node?.attrs?.id ?? '';
+        const to = node?.attrs?.from ?? '-';
+        const errCode = node?.attrs?.error ?? '';
+        if (errCode) {
+          console.warn(`[WA:ACK:ERR] id=${id} to=${to} error=${errCode}`);
+        } else if (id && this.recentOutgoingIds.has(id)) {
+          console.log(`[WA:ACK] id=${id} to=${to} OK`);
+        }
+      });
+      wsAny.on('CB:receipt', (node: BinaryNode) => {
+        const id = node?.attrs?.id ?? '';
+        if (!id || !this.recentOutgoingIds.has(id)) return;
+        const from = node?.attrs?.from ?? '-';
+        const rType = node?.attrs?.type || 'delivery';
+        console.log(`[WA:RCPT] id=${id} from=${from} type=${rType}`);
+      });
+    }
 
     // Pasang Baileys VoIP CallManager (dengan fallback aman bila tidak tersedia)
     await this.voip.attach(activeSock);
@@ -293,12 +338,15 @@ export class WhatsAppBridge {
       }
     });
 
-    // Tangkap klik Poll bila ada Poll aktif
+    // Tangkap klik Poll Native (1-klik menu interaktif 100% tampil di Android/iOS/Web!)
     activeSock.ev.on('messages.update', async (updates) => {
       for (const { key, update } of updates || []) {
-        if (!update?.pollUpdates) continue;
+        if (!update?.pollUpdates || update.pollUpdates.length === 0) continue;
         const pollCreation = this.messageStore.get(key?.id);
-        if (!pollCreation?.message) continue;
+        if (!pollCreation?.message) {
+          console.warn(`[WA:POLL:MISS] Poll id=${key?.id ?? '-'} tidak ada di cache RAM (mungkin bridge baru restart).`);
+          continue;
+        }
         try {
           const votes = getAggregateVotesInPollMessage({
             message: pollCreation.message,
@@ -306,11 +354,32 @@ export class WhatsAppBridge {
           });
           const chosen = (votes || []).find((v) => Array.isArray(v.voters) && v.voters.length > 0);
           if (!chosen) continue;
-          const voterRaw = chosen.voters[chosen.voters.length - 1] ?? key.remoteJid ?? '';
-          const altJid = (key as unknown as { remoteJidAlt?: string }).remoteJidAlt;
+
+          const lastUpdate = update.pollUpdates[update.pollUpdates.length - 1];
+          const voteKey = (lastUpdate?.pollUpdateMessageKey ?? {}) as WAMessageKey & {
+            remoteJidAlt?: string;
+            participantAlt?: string;
+            senderPn?: string;
+          };
+          const targetKeyExt = key as WAMessageKey & { remoteJidAlt?: string };
+          const voterRaw =
+            chosen.voters[chosen.voters.length - 1] ??
+            voteKey.participant ??
+            voteKey.remoteJid ??
+            key.remoteJid ??
+            '';
+          const altJid =
+            voteKey.remoteJidAlt ??
+            voteKey.participantAlt ??
+            voteKey.senderPn ??
+            targetKeyExt.remoteJidAlt ??
+            (key.remoteJid && key.remoteJid.endsWith('@s.whatsapp.net') ? key.remoteJid : undefined);
+
           const voterJid = this.lidMapper.resolveIncoming(voterRaw, altJid);
           const ownPn = this.connectedMe?.id ? `${this.connectedMe.id.split(':')[0]}@s.whatsapp.net` : '';
-          if (!voterJid || voterJid === ownPn) continue;
+          const ownLid = this.connectedMe?.lid ? `${this.connectedMe.lid.split(':')[0]}@lid` : '';
+          if (!voterJid || voterJid === ownPn || (ownLid && voterJid === ownLid)) continue;
+
           console.log(`[WA:POLL] from=${voterJid} option="${chosen.name}"`);
           await this.webhook.forward('poll.vote', {
             id: `poll_${key.id ?? 'x'}_${Date.now()}`,
@@ -416,8 +485,9 @@ export class WhatsAppBridge {
               : 'message';
 
         const senderTarget = isGroup ? resolvedParticipant : remoteJid;
+        const lidInfo = rawRemoteJid !== remoteJid ? ` raw=${rawRemoteJid}` : '';
         console.log(
-          `[WA:IN] ${eventName} from=${senderTarget} id=${buttonId ?? '-'} text="${text.slice(0, 60)}"`
+          `[WA:IN] ${eventName} from=${senderTarget}${lidInfo} id=${buttonId ?? '-'} text="${text.slice(0, 60)}"`
         );
 
         await this.webhook.forward(eventName, {
@@ -510,7 +580,10 @@ export class WhatsAppBridge {
     }
 
     const sent = await this.sock.sendMessage(jid, content);
-    if (sent) this.messageStore.remember(sent);
+    if (sent) {
+      this.messageStore.remember(sent);
+      if (sent.key?.id) this.recentOutgoingIds.add(sent.key.id);
+    }
     const kind =
       'list' in content
         ? 'list'
@@ -524,8 +597,8 @@ export class WhatsAppBridge {
   }
 
   /**
-   * Kirim pesan Native Flow Interactive gaya PANDAWA dengan node `<biz>` + `<bot biz_bot="1"/>`
-   * yang diwajibkan klien WhatsApp Android & iOS pada chat 1-on-1.
+   * Kirim pesan Native Flow Interactive gaya PANDAWA dengan node `<biz><native_flow v="9" name="mixed"/>`
+   * + `<bot biz_bot="1"/>` + `messageSecret` reporting token + `awaitServerAck: true` agar NACK langsung terdeteksi!
    */
   private async sendInteractiveWithBotNodes(
     jid: string,
@@ -546,6 +619,11 @@ export class WhatsAppBridge {
     );
 
     const wrappedProto: proto.IMessage = {
+      messageContextInfo: {
+        deviceListMetadata: {},
+        deviceListMetadataVersion: 2,
+        messageSecret: crypto.randomBytes(32),
+      },
       viewOnceMessage: {
         message: {
           messageContextInfo: {
@@ -563,7 +641,8 @@ export class WhatsAppBridge {
     this.messageStore.remember(waMsg);
 
     const isGroup = jid.endsWith('@g.us');
-    const bizNode: BinaryNode = getBizNodeForMessage(waMsg.message) ?? {
+    // Gunakan v="9" eksplisit pada <native_flow> (tidak ditimpa getBizNodeForMessage yang tanpa atribut v!)
+    const bizNode: BinaryNode = {
       tag: 'biz',
       attrs: {},
       content: [
@@ -584,12 +663,87 @@ export class WhatsAppBridge {
       });
     }
 
+    const plannedId = waMsg.key.id ?? undefined;
+    if (plannedId) this.recentOutgoingIds.add(plannedId);
+
     const msgId = await activeSock.relayMessage(jid, waMsg.message!, {
-      messageId: waMsg.key.id ?? undefined,
+      messageId: plannedId,
       additionalNodes,
-    });
-    console.log(`[WA:OUT] kind=interactive_bizbot to=${jid} id=${msgId || waMsg.key.id || '-'}`);
+      awaitServerAck: true,
+    } as Parameters<WASocket['relayMessage']>[2]);
+
+    const finalId = msgId || plannedId || '-';
+    if (finalId !== '-') this.recentOutgoingIds.add(finalId);
+    console.log(`[WA:OUT] kind=interactive_v9_bizbot to=${jid} id=${finalId} ack=OK`);
     return waMsg;
+  }
+
+  /**
+   * Uji Diagnostik 3-Format (Teks Biasa + Native Flow v9 + Menu Klik Poll) ke 1 nomor tujuan
+   * untuk memastikan format tombol mana yang tampil langsung di perangkat WA Android/iOS penerima.
+   */
+  async sendDiagnosticSuite(jidInput: string): Promise<{
+    to: string;
+    active_mode: ButtonDeliveryMode;
+    results: {
+      plain_text: { ok: boolean; id: string | null; error: string | null };
+      native_flow_v9: { ok: boolean; id: string | null; error: string | null };
+      interactive_poll: { ok: boolean; id: string | null; error: string | null };
+    };
+  }> {
+    if (!this.sock || this.status !== 'connected') {
+      throw new Error(`WhatsApp belum terhubung (status: ${this.status}).`);
+    }
+    const jid = this.lidMapper.normalizeOutboundJid(jidInput);
+    if (!jid) throw new Error('Tujuan chatId tidak valid.');
+
+    const res = {
+      plain_text: { ok: false, id: null as string | null, error: null as string | null },
+      native_flow_v9: { ok: false, id: null as string | null, error: null as string | null },
+      interactive_poll: { ok: false, id: null as string | null, error: null as string | null },
+    };
+
+    try {
+      const m1 = await this.sendMessage(jid, {
+        text: '✅ *[Uji 1/3 · Teks Biasa]*\nKoneksi Baileys v7 + VoIP aktif! Pesan ini memastikan jalur kirim & enkripsi E2E ke HP Anda lancar.',
+      });
+      res.plain_text = { ok: true, id: m1?.key?.id ?? null, error: null };
+    } catch (e) {
+      res.plain_text = { ok: false, id: null, error: e instanceof Error ? e.message : String(e) };
+    }
+
+    try {
+      const m2 = await this.sendInteractiveWithBotNodes(jid, {
+        header: { title: 'Uji 2/3 · Tombol Native Flow v9' },
+        body: 'Jika gelembung ini muncul beserta tombol di bawah, berarti WA di HP Anda mendukung tombol Native Flow PANDAWA dari Baileys!',
+        footer: 'Ilmuna WA Bot · Native Flow v9 + biz_bot',
+        nativeFlow: {
+          buttons: [
+            { type: 'quick_reply', id: 'MENU_ECOSYSTEM_DRAWER', text: '🗂️ Layanan Lengkap' },
+            { type: 'quick_reply', id: 'MENU_MAIN', text: '📋 Menu Utama' },
+          ],
+        },
+      });
+      res.native_flow_v9 = { ok: true, id: m2?.key?.id ?? null, error: null };
+    } catch (e) {
+      res.native_flow_v9 = { ok: false, id: null, error: e instanceof Error ? e.message : String(e) };
+    }
+
+    try {
+      const m3 = await this.sendMessage(jid, {
+        poll: {
+          name: '✅ [Uji 3/3 · Menu Klik Poll Native]\nKetuk salah satu tombol di bawah tanpa mengetik perintah:',
+          values: ['🗂️ Layanan Lengkap', '📋 Buka Menu Utama', '📞 Hubungi Admin'],
+          selectableCount: 1,
+          messageSecret: crypto.randomBytes(32),
+        },
+      });
+      res.interactive_poll = { ok: true, id: m3?.key?.id ?? null, error: null };
+    } catch (e) {
+      res.interactive_poll = { ok: false, id: null, error: e instanceof Error ? e.message : String(e) };
+    }
+
+    return { to: jid, active_mode: this.buttonMode, results: res };
   }
 
   async deleteGroupMessage(groupJidInput: string, messageId: string, participantInput?: string): Promise<void> {

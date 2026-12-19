@@ -1156,16 +1156,20 @@ class InteractiveMenuEngine
             ? $session['context']['last_button_map']
             : [];
 
+        $lookupText = $rawButtonId !== '' ? $rawButtonId : $text;
+        $lookupLower = mb_strtolower(trim($lookupText), 'UTF-8');
+
         if ($lastMap !== []) {
-            $lookupText = $rawButtonId !== '' ? $rawButtonId : $text;
-            // Cocokkan judul persis (case-insensitive)
+            // Cocokkan judul persis / terpotong 24-karakter / ID (case-insensitive)
             foreach ($lastMap as $idx => $entry) {
                 $title = trim((string)($entry['title'] ?? ''));
                 $id    = trim((string)($entry['id'] ?? ''));
                 if ($id === '') {
                     continue;
                 }
-                if ($lookupText !== '' && mb_strtolower($lookupText, 'UTF-8') === mb_strtolower($title, 'UTF-8')) {
+                $titleLower = mb_strtolower($title, 'UTF-8');
+                $truncLower = mb_strtolower(wa_truncate($title, 24), 'UTF-8');
+                if ($lookupLower !== '' && ($lookupLower === $titleLower || $lookupLower === $truncLower)) {
                     return $id;
                 }
                 if ($lookupText !== '' && $lookupText === $id) {
@@ -1174,6 +1178,42 @@ class InteractiveMenuEngine
                 // Dukungan angka urut ("1", "2", "3") untuk fallback teks di perangkat WA sangat lama
                 if (ctype_digit($text) && (int)$text === ((int)$idx + 1)) {
                     return $id;
+                }
+            }
+        }
+
+        // 3. Pemetaan judul universal (agar klik Poll dari uji kirim / bubble lama tetap berfungsi 1-klik!)
+        if ($lookupLower !== '' && ($msgType === 'poll_vote' || $rawButtonId !== '')) {
+            $universalTitles = [
+                'layanan lengkap'     => 'MENU_ECOSYSTEM_DRAWER',
+                'buka menu utama'     => 'MENU_MAIN',
+                'menu utama'          => 'MENU_MAIN',
+                'hubungi admin'       => 'MENU_CONTACT_ADMIN',
+                'tagihan & bayar gsm' => 'MENU_SIAKAD_GSM',
+                'tagihan gsm'         => 'MENU_SIAKAD_GSM',
+                'absensi gerbang'     => 'MENU_SIAKAD_ABSENSI_HARIAN',
+                'e-rapor siakad'      => 'MENU_SIAKAD_ERAPOR',
+                'agenda & kaldik'     => 'MENU_SSO_AGENDA',
+                'portal margo one'    => 'MENU_SSO_PORTAL',
+                'form siswa'          => 'MENU_GUEST_FORM_SISWA',
+                'form guru'           => 'MENU_GUEST_FORM_GURU',
+                'status sistem'       => 'MENU_ADMIN_STATUS',
+                'status broadcast'    => 'MENU_ADMIN_BROADCAST',
+                'log moderasi'        => 'MENU_ADMIN_GUARD',
+                'nilai & tugas'       => 'MENU_ORTU_NILAI',
+                'absensi mapel'       => 'MENU_ORTU_ABSENSI',
+                'absensi & izin'      => 'MENU_ORTU_ABSENSI',
+                'catatan bk'          => 'MENU_ORTU_BK',
+                'tugas & proyek'      => 'MENU_SISWA_TUGAS',
+                'rekap presensi'      => 'MENU_SISWA_PRESENSI',
+                'status perizinan'    => 'MENU_SISWA_IZIN',
+                'rekap absensi'       => 'MENU_GURU_ABSENSI',
+                'approval izin'       => 'MENU_GURU_IZIN',
+                'agenda & cbt'        => 'MENU_GURU_AGENDA',
+            ];
+            foreach ($universalTitles as $needle => $mappedId) {
+                if (strpos($lookupLower, $needle) !== false) {
+                    return $mappedId;
                 }
             }
         }

@@ -75,9 +75,12 @@ console.info = (...args: unknown[]): void => {
 
 export {
   buildCarouselPayload,
+  buildCtaCopyFallbackText,
   buildCtaCopyPayload,
   buildNativeButtonsPayloads,
   buildNativeListPayload,
+  buildPollButtonsPayloads,
+  buildPollListPayloads,
   parseIncomingInteractive,
 } from './interactive.js';
 export { LidMapper } from './stores.js';
@@ -134,7 +137,7 @@ export function bootstrapBridge(): { bridge: WhatsAppBridge; servers: Server[] }
   const config = loadBridgeConfig();
   attachFileLogTee(config.runtimeDir);
   console.log(
-    `[Ilmuna WA Bridge TS] Booting v2.1.0 (session=${config.session}, webhook=${config.webhookUrl}, antiCall=${config.initialAntiCallEnabled})`
+    `[Ilmuna WA Bridge TS] Booting v2.2.0 (session=${config.session}, webhook=${config.webhookUrl}, antiCall=${config.initialAntiCallEnabled}, buttonMode=${config.initialButtonMode})`
   );
   const webhook = new WebhookForwarder(config);
   const bridge = new WhatsAppBridge(config, webhook);
