@@ -279,24 +279,33 @@ class BroadcastEngine
 
         $campaignTitle = ($isReminder && $reminderTag !== '' ? "[{$reminderTag}] " : '') . $title;
 
-        // Idempotency anti-dobel kampanye untuk entitas sumber yang sama dalam 12 jam terakhir
+        // Idempotency anti-dobel kampanye: cegah pengulangan Agenda Kaldik/Pengingat yang sama dalam 7 hari
+        $truncTitle = wa_truncate($campaignTitle, 160);
         if ($refId !== null) {
             $dupStmt = $this->pdo->prepare(
                 'SELECT id FROM wa_broadcast_campaigns
                  WHERE source_module = :mod AND source_ref_id = :ref AND title = :title
-                   AND created_at >= DATE_SUB(NOW(), INTERVAL 12 HOUR)
+                   AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
                  LIMIT 1'
             );
-            $dupStmt->execute([':mod' => $module, ':ref' => $refId, ':title' => wa_truncate($campaignTitle, 160)]);
-            $existingId = $dupStmt->fetchColumn();
-            if ($existingId) {
-                return [
-                    'success'            => true,
-                    'duplicate_skipped'  => true,
-                    'campaign_id'        => (int)$existingId,
-                    'total_targets'      => 0,
-                ];
-            }
+            $dupStmt->execute([':mod' => $module, ':ref' => $refId, ':title' => $truncTitle]);
+        } else {
+            $dupStmt = $this->pdo->prepare(
+                'SELECT id FROM wa_broadcast_campaigns
+                 WHERE source_module = :mod AND title = :title
+                   AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+                 LIMIT 1'
+            );
+            $dupStmt->execute([':mod' => $module, ':title' => $truncTitle]);
+        }
+        $existingId = $dupStmt->fetchColumn();
+        if ($existingId) {
+            return [
+                'success'           => true,
+                'duplicate_skipped' => true,
+                'campaign_id'       => (int)$existingId,
+                'total_targets'     => 0,
+            ];
         }
 
         // Gabungkan seluruh audiens lintas role tanpa duplikasi JID

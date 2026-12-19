@@ -85,7 +85,14 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
             wa_json_response(false, 'Aksi tidak dikenali.', [], 400);
         }
 
-        $campaigns = $pdo->query('SELECT * FROM wa_broadcast_campaigns ORDER BY id DESC LIMIT 100')->fetchAll(PDO::FETCH_ASSOC);
+        $campaigns = $pdo->query(
+            "SELECT c.*,
+                    (SELECT q.last_error FROM wa_broadcast_queue q
+                     WHERE q.campaign_id = c.id AND q.last_error IS NOT NULL AND q.last_error <> ''
+                     ORDER BY q.id DESC LIMIT 1) AS sample_error
+             FROM wa_broadcast_campaigns c
+             ORDER BY c.id DESC LIMIT 100"
+        )->fetchAll(PDO::FETCH_ASSOC);
         $qStats    = $pdo->query('SELECT status, COUNT(*) FROM wa_broadcast_queue GROUP BY status')->fetchAll(PDO::FETCH_KEY_PAIR);
 
         wa_json_response(true, 'Daftar broadcast dimuat.', [
@@ -286,7 +293,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return `<tr id="bc-row-${c.id}">
             <td data-label="Kampanye"><strong>${WaPanel.escape(c.title)}</strong><br><span class="ilmuna-badge ilmuna-badge--navy">${WaPanel.escape(c.source_module)}</span></td>
             <td data-label="Target"><code>${WaPanel.escape(c.target_scope)}</code></td>
-            <td data-label="Progres"><strong>${c.sent_count}/${c.total_targets}</strong> ${c.failed_count > 0 ? `<span class="ilmuna-badge ilmuna-badge--danger">${c.failed_count} gagal</span>` : ''}</td>
+            <td data-label="Progres"><strong>${c.sent_count}/${c.total_targets}</strong> ${c.failed_count > 0 ? `<span class="ilmuna-badge ilmuna-badge--danger">${c.failed_count} gagal</span>` : ''}${c.sample_error ? `<div style="font-size:11px;color:#B91C1C;margin-top:3px;max-width:260px;word-break:break-word;">${WaPanel.escape(c.sample_error)}</div>` : ''}</td>
             <td data-label="Jadwal">${WaPanel.escape(c.scheduled_at || '-')}</td>
             <td data-label="Status"><span class="ilmuna-badge ilmuna-badge--${cls}">${WaPanel.escape(c.status)}</span></td>
             <td data-label="Aksi" class="text-center" style="white-space:nowrap;">
