@@ -842,6 +842,9 @@ class BridgeMdDriver implements TransportInterface
                 $headers[] = 'Authorization: Bearer ' . $this->apiKey;
             }
         }
+        if ($this->webhookSecret !== '' && $this->flavor !== 'fonnte') {
+            $headers[] = 'X-Bridge-Secret: ' . $this->webhookSecret;
+        }
 
         if ($this->httpClient !== null) {
             return ($this->httpClient)($method, $url, $headers, $payload);

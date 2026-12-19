@@ -48,27 +48,53 @@ function normalizeRoutePath(rawUrl, port) {
     }
     return p.replace(/\/+$/, '') || '/';
 }
-function isAuthorized(req, pathname, apiKey) {
-    if (req.method === 'GET' && (pathname === '/' || pathname === '/health'))
+function isHealthPath(pathname) {
+    if (pathname === '/' || pathname === '/health')
         return true;
-    if (!apiKey)
+    // Izinkan mount path tunggal cPanel Setup Node.js App (mis. `/wa-bridge`) sebagai healthcheck
+    return !pathname.startsWith('/api') && /^\/[a-zA-Z0-9_-]+$/.test(pathname);
+}
+function isAuthorized(req, pathname, config) {
+    if (req.method === 'GET' && isHealthPath(pathname))
         return true;
-    const headerKey = String(req.headers['x-api-key'] ?? '');
+    const headerKey = String(req.headers['x-api-key'] ?? '').trim();
+    const bridgeSecret = String(req.headers['x-bridge-secret'] ?? '').trim();
     const auth = String(req.headers.authorization ?? '');
     const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
-    return headerKey === apiKey || bearer === apiKey;
+    if (config.apiKey !== '') {
+        return headerKey === config.apiKey || bearer === config.apiKey;
+    }
+    // Tanpa API_KEY eksplisit: izinkan X-Bridge-Secret (= webhookSecret) ATAU loopback lokal murni (tanpa X-Forwarded-For)
+    if (config.webhookSecret !== '' && (bridgeSecret === config.webhookSecret || headerKey === config.webhookSecret)) {
+        return true;
+    }
+    const remoteAddr = String(req.socket?.remoteAddress ?? '');
+    const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    const hasProxyHeader = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+    return isLoopback && !hasProxyHeader;
 }
 export function createBridgeHttpServers(config, bridge, onRequestShutdown) {
     const handleHttpRequest = async (req, res) => {
         const pathname = normalizeRoutePath(req.url, config.port);
         const method = (req.method ?? 'GET').toUpperCase();
-        if (!isAuthorized(req, pathname, config.apiKey)) {
-            return sendJson(res, 401, { error: 'API key tidak valid.' });
+        if (!isAuthorized(req, pathname, config)) {
+            return sendJson(res, 401, { error: 'Autentikasi bridge diperlukan.' });
         }
         try {
-            // 0. Root Healthcheck (cPanel Setup Node.js App)
-            if (method === 'GET' && (pathname === '/' || pathname === '/health')) {
-                return sendJson(res, 200, bridge.getSnapshot());
+            // 0. Root / Mount-Path Healthcheck (cPanel Setup Node.js App — tanpa bocorkan nomor WA)
+            if (method === 'GET' && isHealthPath(pathname)) {
+                const snap = bridge.getSnapshot();
+                return sendJson(res, 200, {
+                    app: snap.app,
+                    version: snap.version,
+                    language: snap.language,
+                    engine: snap.engine,
+                    interactive_mode: snap.interactive_mode,
+                    voip_ready: snap.voip_ready,
+                    status: snap.status,
+                    anti_call_enabled: snap.anti_call_enabled,
+                    uptime_sec: snap.uptime_sec,
+                });
             }
             // 1. Status Session
             if (method === 'GET' && /^\/api\/sessions\/[^/]+\/status$/.test(pathname)) {

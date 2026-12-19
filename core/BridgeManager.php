@@ -1485,6 +1485,9 @@ class BridgeManager
             $headers[] = 'X-Api-Key: ' . $this->apiKey;
             $headers[] = 'Authorization: Bearer ' . $this->apiKey;
         }
+        if ($this->webhookSecret !== '') {
+            $headers[] = 'X-Bridge-Secret: ' . $this->webhookSecret;
+        }
 
         $ch = curl_init($targetBase . $path);
         curl_setopt_array($ch, [
