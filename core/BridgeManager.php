@@ -1074,13 +1074,13 @@ class BridgeManager
             }
         }
 
-        // 3. Di Linux cPanel, bersihkan juga proses yatim dengan pola `[i]ndex.js` / `[a]pp.cjs`
-        //    (tanda kurung siku mencegah pkill membunuh subshell dirinya sendiri!)
+        // 3. Di Linux cPanel, bersihkan hanya daemon standalone lokal (`dist/[i]ndex.js` / `[s]erver.js`),
+        //    JANGAN sentuh `app.cjs` yang dikelola oleh cPanel Setup Node.js App!
         if (!$isWindows) {
             $patternTs = $this->bridgeDir . '/dist/[i]ndex.js';
             @exec('pkill -f ' . escapeshellarg($patternTs) . ' >/dev/null 2>&1');
-            $patternCjs = $this->bridgeDir . '/[a]pp.cjs';
-            @exec('pkill -f ' . escapeshellarg($patternCjs) . ' >/dev/null 2>&1');
+            $patternOld = $this->bridgeDir . '/[s]erver.js';
+            @exec('pkill -f ' . escapeshellarg($patternOld) . ' >/dev/null 2>&1');
         }
 
         if (is_file($this->pidFile)) {

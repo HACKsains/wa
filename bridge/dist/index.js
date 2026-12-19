@@ -73,6 +73,51 @@ export { buildCarouselPayload, buildCtaCopyPayload, buildNativeButtonsPayloads, 
 export { LidMapper } from './stores.js';
 export { VoipCallService } from './voip.js';
 export { WhatsAppBridge } from './whatsapp.js';
+async function stopStaleLocalDuplicate(config) {
+    if (process.env.BRIDGE_LOG_DIRECT === '1')
+        return;
+    let killedAny = false;
+    // 1. Jika ada PID daemon PHP lokal lama di bridge/runtime/bridge.pid, hentikan bersih!
+    const pidFile = path.join(config.runtimeDir, 'bridge.pid');
+    try {
+        if (fs.existsSync(pidFile)) {
+            const oldPid = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+            if (oldPid > 0 && oldPid !== process.pid) {
+                try {
+                    process.kill(oldPid, 'SIGTERM');
+                    killedAny = true;
+                    console.log(`[Ilmuna WA Bridge TS] Menghentikan daemon lokal duplikat (PID ${oldPid}) agar bebas konflik 440.`);
+                }
+                catch {
+                    // Proses sudah tidak aktif
+                }
+            }
+            fs.unlinkSync(pidFile);
+        }
+    }
+    catch {
+        // Non-blocking
+    }
+    // 2. Minta proses lokal lama di 127.0.0.1:PORT berhenti bersih lewat HTTP shutdown (<1s)
+    try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (config.apiKey)
+            headers['X-Api-Key'] = config.apiKey;
+        if (config.webhookSecret)
+            headers['X-Bridge-Secret'] = config.webhookSecret;
+        const res = await fetch(`http://127.0.0.1:${config.port}/api/sessions/${encodeURIComponent(config.session)}/shutdown`, { method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(1200) });
+        if (res.ok) {
+            killedAny = true;
+            console.log(`[Ilmuna WA Bridge TS] Daemon lokal lama di 127.0.0.1:${config.port} dihentikan bersih.`);
+        }
+    }
+    catch {
+        // Tidak ada daemon lokal di port tersebut — normal!
+    }
+    if (killedAny) {
+        await new Promise((r) => setTimeout(r, 700));
+    }
+}
 export function bootstrapBridge() {
     const config = loadBridgeConfig();
     attachFileLogTee(config.runtimeDir);
@@ -96,7 +141,9 @@ export function bootstrapBridge() {
     servers = createBridgeHttpServers(config, bridge, (reason) => {
         void gracefulShutdown(reason);
     });
-    bridge.init().catch((err) => {
+    stopStaleLocalDuplicate(config)
+        .then(() => bridge.init())
+        .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[WA Init Error]:', msg);
     });
