@@ -61,10 +61,12 @@ class TransportFactory implements TransportInterface
                         'app_secret'      => (string)($dev['webhook_secret'] ?? ''),
                     ];
                 } elseif ($dev['driver'] === 'md_bridge' && $bridgeConfig === []) {
+                    $devSec = trim((string)($dev['webhook_secret'] ?? ''));
                     $bridgeConfig = [
                         'base_url'       => (string)($dev['endpoint_url'] ?: WA_BRIDGE_BASE_URL),
                         'api_key'        => (string)($dev['api_token'] ?? ''),
-                        'webhook_secret' => (string)($dev['webhook_secret'] ?? ''),
+                        'webhook_secret' => $devSec !== '' ? $devSec : WA_BRIDGE_WEBHOOK_SECRET,
+                        'flavor'         => (string)wa_get_setting('wa_bridge_flavor', WA_BRIDGE_FLAVOR, $db),
                     ];
                 }
             }

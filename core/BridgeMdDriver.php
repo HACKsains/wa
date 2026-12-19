@@ -35,11 +35,16 @@ class BridgeMdDriver implements TransportInterface
 
     public function __construct(array $config = [], ?callable $httpClient = null)
     {
-        $this->baseUrl       = rtrim((string)($config['base_url'] ?? $config['endpoint_url'] ?? WA_BRIDGE_BASE_URL), '/');
+        $rawBase = trim((string)($config['base_url'] ?? $config['endpoint_url'] ?? ''));
+        $rawSess = trim((string)($config['session'] ?? ''));
+        $rawSec  = trim((string)($config['webhook_secret'] ?? ''));
+        $rawFlav = strtolower(trim((string)($config['flavor'] ?? '')));
+
+        $this->baseUrl       = rtrim($rawBase !== '' ? $rawBase : WA_BRIDGE_BASE_URL, '/');
         $this->apiKey        = trim((string)($config['api_key'] ?? $config['api_token'] ?? WA_BRIDGE_API_KEY));
-        $this->session       = trim((string)($config['session'] ?? WA_BRIDGE_SESSION));
-        $this->webhookSecret = trim((string)($config['webhook_secret'] ?? WA_BRIDGE_WEBHOOK_SECRET));
-        $this->flavor        = strtolower(trim((string)($config['flavor'] ?? WA_BRIDGE_FLAVOR)));
+        $this->session       = $rawSess !== '' ? $rawSess : WA_BRIDGE_SESSION;
+        $this->webhookSecret = $rawSec !== '' ? $rawSec : WA_BRIDGE_WEBHOOK_SECRET;
+        $this->flavor        = $rawFlav !== '' ? $rawFlav : WA_BRIDGE_FLAVOR;
         $this->dryRun        = (bool)($config['dry_run'] ?? WA_DRY_RUN)
             || str_starts_with($this->baseUrl, 'dry-run://');
         $this->httpClient    = $httpClient;

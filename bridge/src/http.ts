@@ -103,6 +103,7 @@ export function createBridgeHttpServers(
     const method = (req.method ?? 'GET').toUpperCase();
 
     if (!isAuthorized(req, pathname, config)) {
+      console.warn(`[HTTP:401] Rejected ${method} ${pathname} (ip=${req.socket?.remoteAddress ?? '-'})`);
       return sendJson(res, 401, { error: 'Autentikasi bridge diperlukan.' });
     }
 

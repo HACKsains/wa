@@ -109,10 +109,11 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                         'app_secret'      => (string)($dev['webhook_secret'] ?? ''),
                     ]);
                 } else {
+                    $devSec = trim((string)($dev['webhook_secret'] ?? ''));
                     $drv = new BridgeMdDriver([
                         'base_url'       => (string)($dev['endpoint_url'] ?: WA_BRIDGE_BASE_URL),
                         'api_key'        => (string)($dev['api_token'] ?? ''),
-                        'webhook_secret' => (string)($dev['webhook_secret'] ?? ''),
+                        'webhook_secret' => $devSec !== '' ? $devSec : WA_BRIDGE_WEBHOOK_SECRET,
                         'flavor'         => (string)wa_get_setting('wa_bridge_flavor', WA_BRIDGE_FLAVOR, $pdo),
                     ]);
                 }
@@ -157,18 +158,18 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
             wa_json_response(false, 'Aksi tidak dikenali.', [], 400);
         }
 
-        // GET: lazy-load devices + environment + bridge & installer status
-        $devices = $pdo->query(
-            'SELECT id, name, driver, phone_number, endpoint_url, status, is_default, last_seen_at
-             FROM wa_devices ORDER BY is_default DESC, id ASC'
-        )->fetchAll(PDO::FETCH_ASSOC);
-
+        // GET: cek status bridge & sinkronkan wa_devices TERLEBIH DAHULU sebelum membaca tabel devices
         $mgr       = new BridgeManager($pdo);
         $bridgeSt  = $mgr->getStatus();
         $env       = $bridgeSt['environment'];
         // Reuse $env & $bridgeSt['running'] agar 0 exec tambahan & 0 cURL ganda!
         $installSt = $mgr->getInstallStatus($env, (bool)$bridgeSt['running']);
         $phpBin    = $env['php_cli_binary'] ?: '/usr/local/bin/php';
+
+        $devices = $pdo->query(
+            'SELECT id, name, driver, phone_number, endpoint_url, status, is_default, last_seen_at
+             FROM wa_devices ORDER BY is_default DESC, id ASC'
+        )->fetchAll(PDO::FETCH_ASSOC);
 
         wa_json_response(true, 'Data device berhasil dimuat.', [
             'devices'          => $devices,
