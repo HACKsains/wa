@@ -8,11 +8,54 @@
  * ==============================================================================
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Server } from 'node:http';
 import { loadBridgeConfig } from './config.js';
 import { createBridgeHttpServers } from './http.js';
 import { WebhookForwarder } from './webhook.js';
 import { WhatsAppBridge } from './whatsapp.js';
+
+// Tee log ke bridge/runtime/bridge.log saat berjalan di cPanel Setup Node.js App (LSNode/Passenger)
+// agar Dashboard Admin PHP -> "Log Baileys" selalu menampilkan log real-time!
+function attachFileLogTee(runtimeDir: string): void {
+  if (process.env.BRIDGE_LOG_DIRECT === '1') return;
+  try {
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const logPath = path.join(runtimeDir, 'bridge.log');
+    const writeLine = (level: string, args: unknown[]): void => {
+      try {
+        if (fs.existsSync(logPath) && fs.statSync(logPath).size > 200 * 1024) {
+          fs.writeFileSync(logPath, '');
+        }
+        const ts = new Date().toISOString().slice(11, 19);
+        const text = args
+          .map((a) => (typeof a === 'string' ? a : JSON.stringify(a)))
+          .join(' ');
+        fs.appendFileSync(logPath, `[${ts}] ${level ? `[${level}] ` : ''}${text}\n`);
+      } catch {
+        // Non-blocking
+      }
+    };
+    const origLog = console.log.bind(console);
+    const origWarn = console.warn.bind(console);
+    const origErr = console.error.bind(console);
+    console.log = (...args: unknown[]): void => {
+      origLog(...args);
+      writeLine('', args);
+    };
+    console.warn = (...args: unknown[]): void => {
+      origWarn(...args);
+      writeLine('WARN', args);
+    };
+    console.error = (...args: unknown[]): void => {
+      origErr(...args);
+      writeLine('ERR', args);
+    };
+  } catch {
+    // Abaikan jika direktori tidak writable
+  }
+}
 
 // Saring spam debug internal `libsignal` ("Closing session: SessionEntry { privKey... }")
 const origInfo = console.info.bind(console);
@@ -43,6 +86,10 @@ export { WhatsAppBridge } from './whatsapp.js';
 
 export function bootstrapBridge(): { bridge: WhatsAppBridge; servers: Server[] } {
   const config = loadBridgeConfig();
+  attachFileLogTee(config.runtimeDir);
+  console.log(
+    `[Ilmuna WA Bridge TS] Booting v2.1.0 (session=${config.session}, webhook=${config.webhookUrl}, antiCall=${config.initialAntiCallEnabled})`
+  );
   const webhook = new WebhookForwarder(config);
   const bridge = new WhatsAppBridge(config, webhook);
 

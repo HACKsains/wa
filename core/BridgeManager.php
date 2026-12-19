@@ -230,6 +230,23 @@ class BridgeManager
         }
 
         $waStatus = $isRunning ? (string)($health['status'] ?? 'disconnected') : 'disconnected';
+
+        // Jika endpoint lokal mati TETAPI cPanel Setup Node.js App (/wa-bridge) sudah aktif,
+        // otomatis arahkan PHP ke cPanel Node App & matikan daemon lokal yatim (cegah konflik 440!)
+        if (!$isRunning && $env['is_local_endpoint']) {
+            $cpanelAppUrl = $this->detectCpanelNodeAppUrl();
+            if ($cpanelAppUrl !== null) {
+                $this->baseUrl = $cpanelAppUrl;
+                $this->persistBridgeBaseUrl($cpanelAppUrl);
+                $driver    = $this->buildBridgeDriver($env);
+                $health    = $driver->healthCheck();
+                $raw       = is_array($health['raw'] ?? null) ? $health['raw'] : [];
+                $isRunning = (bool)($health['success'] ?? false);
+                $waStatus  = $isRunning ? (string)($health['status'] ?? 'disconnected') : 'disconnected';
+                $errorMsg  = $health['error'] ?? null;
+            }
+        }
+
         $this->syncDeviceStatus($waStatus);
         $this->syncRuntimeConfigFile();
 
@@ -326,6 +343,25 @@ class BridgeManager
         }
 
         // Jalur 2: Jika Web PHP memblokir `exec`/`proc_open` (shared hosting super-ketat)
+        // Cegah 2 proses WA aktif bersamaan (konflik code=440 replaced!):
+        // Jika cPanel Setup Node.js App (`/wa-bridge`) sudah aktif, pakai itu — jangan spawn daemon lokal ganda!
+        $cpanelAppUrl = $this->detectCpanelNodeAppUrl();
+        if ($cpanelAppUrl !== null) {
+            if ($this->isLocalhostEndpoint($this->baseUrl)) {
+                $this->stop();
+            }
+            $this->baseUrl = $cpanelAppUrl;
+            $this->persistBridgeBaseUrl($cpanelAppUrl);
+            $this->syncRuntimeConfigFile();
+            return [
+                'success'  => true,
+                'action'   => 'using_cpanel_node_app',
+                'base_url' => $cpanelAppUrl,
+                'ready'    => true,
+                'message'  => "cPanel Setup Node.js App sudah aktif di {$cpanelAppUrl}! Endpoint PHP otomatis diarahkan ke sana (bebas konflik 440).",
+            ];
+        }
+
         if (!$env['can_spawn_process']) {
             $nodeNote = '';
             if (($forceUpgradeNode || $env['node_binary'] === null) && $env['can_auto_install_node']) {
@@ -834,6 +870,25 @@ class BridgeManager
             ];
         }
 
+        // Cegah 2 proses WA aktif bersamaan (konflik code=440 replaced!):
+        // Jika cPanel Setup Node.js App (`/wa-bridge`) sudah aktif, pakai itu — jangan spawn daemon lokal ganda!
+        $cpanelAppUrl = $this->detectCpanelNodeAppUrl();
+        if ($cpanelAppUrl !== null) {
+            if ($this->isLocalhostEndpoint($this->baseUrl)) {
+                $this->stop();
+            }
+            $this->baseUrl = $cpanelAppUrl;
+            $this->persistBridgeBaseUrl($cpanelAppUrl);
+            $this->syncRuntimeConfigFile();
+            return [
+                'success'  => true,
+                'action'   => 'using_cpanel_node_app',
+                'base_url' => $cpanelAppUrl,
+                'ready'    => true,
+                'message'  => "cPanel Setup Node.js App sudah aktif di {$cpanelAppUrl}! Endpoint PHP otomatis diarahkan ke sana (bebas konflik 440).",
+            ];
+        }
+
         if (!$env['can_spawn_process']) {
             return [
                 'success'      => false,
@@ -906,6 +961,7 @@ class BridgeManager
                 'BRIDGE_WEBHOOK_URL'    => $webhookUrl,
                 'BRIDGE_WEBHOOK_SECRET' => $this->webhookSecret,
                 'BRIDGE_ANTI_CALL'      => wa_get_setting('anti_call_enabled', '1', $this->pdo) === '1' ? '1' : '0',
+                'BRIDGE_LOG_DIRECT'     => '1',
             ];
             $serverEntry = is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'index.js')
                 ? ($this->bridgeDir . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'index.js')
@@ -1462,6 +1518,29 @@ class BridgeManager
             return true;
         }
         return false;
+    }
+
+    /**
+     * Deteksi apakah cPanel "Setup Node.js App" (mis. https://wa.ilmuna.my.id/wa-bridge)
+     * sedang aktif dan merespon sebagai Ilmuna WA Bridge.
+     */
+    private function detectCpanelNodeAppUrl(): ?string
+    {
+        if (DIRECTORY_SEPARATOR === '\\' || !function_exists('curl_init')) {
+            return null;
+        }
+        $pubBase = (string)wa_get_setting('app_public_url', '', $this->pdo);
+        if ($pubBase === '' || (!str_starts_with($pubBase, 'http://') && !str_starts_with($pubBase, 'https://'))) {
+            $pubBase = BASE_URL;
+        }
+        $candidate = rtrim($pubBase, '/') . '/wa-bridge';
+        if ($this->isLocalhostEndpoint($candidate)) {
+            return null;
+        }
+        if ($this->isOurBridgeResponding($candidate)) {
+            return $candidate;
+        }
+        return null;
     }
 
     /**

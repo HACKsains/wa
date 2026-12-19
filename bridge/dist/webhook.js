@@ -17,8 +17,11 @@ export class WebhookForwarder {
         this.session = config.session;
     }
     async forward(eventName, payloadObj) {
-        if (!this.webhookUrl)
+        if (!this.webhookUrl) {
+            console.error(`[Webhook] SKIP ${eventName}: BRIDGE_WEBHOOK_URL kosong!`);
             return;
+        }
+        const startedAt = Date.now();
         const body = JSON.stringify({
             id: `${eventName}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
             event: eventName,
@@ -35,11 +38,12 @@ export class WebhookForwarder {
                     'X-Webhook-Signature': sig,
                 },
                 body,
-                signal: AbortSignal.timeout(12000),
+                signal: AbortSignal.timeout(20000),
             });
+            const ms = Date.now() - startedAt;
             const resText = await res.text().catch(() => '');
             if (!res.ok) {
-                console.error(`[Webhook] HTTP ${res.status} untuk event ${eventName}: ${resText.slice(0, 200)}`);
+                console.error(`[Webhook] HTTP ${res.status} (${ms}ms) untuk event ${eventName}: ${resText.slice(0, 220)}`);
                 return;
             }
             if (eventName !== 'session.status') {
@@ -60,12 +64,13 @@ export class WebhookForwarder {
                 catch {
                     // Non-JSON response ignored
                 }
-                console.log(`[Webhook] OK ${eventName} -> ${summary}`);
+                console.log(`[Webhook] OK ${eventName} (${ms}ms) -> ${summary}`);
             }
         }
         catch (err) {
+            const ms = Date.now() - startedAt;
             const msg = err instanceof Error ? err.message : String(err);
-            console.error(`[Webhook] Gagal kirim ${eventName} ke ${this.webhookUrl}:`, msg);
+            console.error(`[Webhook] Gagal kirim ${eventName} (${ms}ms) ke ${this.webhookUrl}:`, msg);
         }
     }
 }

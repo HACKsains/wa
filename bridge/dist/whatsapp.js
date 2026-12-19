@@ -198,13 +198,17 @@ export class WhatsAppBridge {
                 }
                 if (!loggedOut && !this.reconnecting) {
                     this.reconnecting = true;
+                    const isConflict = statusCode === 440;
+                    if (isConflict) {
+                        console.warn(`[WA:CONFLICT] Sesi ditimpa instance lain (code=440). Pastikan hanya 1 bridge aktif (pakai cPanel Setup Node.js App SAJA, hentikan daemon ganda!). Menunggu 20 detik...`);
+                    }
                     setTimeout(() => {
                         this.reconnecting = false;
                         this.init().catch((e) => {
                             const msg = e instanceof Error ? e.message : String(e);
                             console.error('[WA] Reconnect error:', msg);
                         });
-                    }, 4000);
+                    }, isConflict ? 20000 : 4000);
                 }
             }
         });

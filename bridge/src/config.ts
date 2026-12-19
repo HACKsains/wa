@@ -36,6 +36,15 @@ function loadPhpBridgeConfig(): PhpBridgeEnvJson {
   return {};
 }
 
+function pickNonEmpty(...values: Array<string | number | undefined | null>): string {
+  for (const v of values) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s !== '') return s;
+  }
+  return '';
+}
+
 export function loadBridgeConfig(): BridgeConfig {
   const phpCfg = loadPhpBridgeConfig();
   const isWindows = process.platform === 'win32';
@@ -43,22 +52,25 @@ export function loadBridgeConfig(): BridgeConfig {
     ? 'http://localhost/wa%20bot/webhook.php'
     : 'https://wa.ilmuna.my.id/webhook.php';
 
-  const portRaw = process.env.BRIDGE_PORT ?? String(phpCfg.port ?? 38421);
+  const portRaw = pickNonEmpty(process.env.BRIDGE_PORT, phpCfg.port, 38421);
   const port = Number.parseInt(portRaw, 10) || 38421;
-  const session = String(process.env.BRIDGE_SESSION ?? phpCfg.session ?? 'ilmuna_main').trim() || 'ilmuna_main';
-  const apiKey = String(process.env.BRIDGE_API_KEY ?? phpCfg.api_key ?? '').trim();
-  const webhookUrl = String(process.env.BRIDGE_WEBHOOK_URL ?? phpCfg.webhook_url ?? defaultWebhookUrl).trim();
-  const webhookSecret = String(
-    process.env.BRIDGE_WEBHOOK_SECRET ?? phpCfg.webhook_secret ?? 'ilmuna_md_webhook_secret_2026'
-  ).trim();
+  const session = pickNonEmpty(process.env.BRIDGE_SESSION, phpCfg.session, 'ilmuna_main');
+  const apiKey = pickNonEmpty(process.env.BRIDGE_API_KEY, phpCfg.api_key);
+  const webhookUrl = pickNonEmpty(process.env.BRIDGE_WEBHOOK_URL, phpCfg.webhook_url, defaultWebhookUrl);
+  const webhookSecret = pickNonEmpty(
+    process.env.BRIDGE_WEBHOOK_SECRET,
+    phpCfg.webhook_secret,
+    'ilmuna_md_webhook_secret_2026'
+  );
 
-  const initialAntiCallEnabled = process.env.BRIDGE_ANTI_CALL !== undefined
+  const initialAntiCallEnabled = process.env.BRIDGE_ANTI_CALL !== undefined && process.env.BRIDGE_ANTI_CALL !== ''
     ? process.env.BRIDGE_ANTI_CALL !== '0'
     : (phpCfg.anti_call_enabled !== undefined ? Boolean(phpCfg.anti_call_enabled) : true);
 
-  const voiceGreetingPath = String(
-    process.env.BRIDGE_VOIP_GREETING_AUDIO ?? phpCfg.anti_call_voice_greeting_path ?? ''
-  ).trim();
+  const voiceGreetingPath = pickNonEmpty(
+    process.env.BRIDGE_VOIP_GREETING_AUDIO,
+    phpCfg.anti_call_voice_greeting_path
+  );
 
   return {
     bridgeDir: BRIDGE_DIR,
