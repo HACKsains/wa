@@ -500,6 +500,39 @@ class BridgeMdDriver implements TransportInterface
         ]);
     }
 
+    /**
+     * Lakukan panggilan suara/video keluar via Baileys VoIP (`baileys-voip`)
+     */
+    public function placeCall(string $phoneOrJid, bool $video = false, ?string $audioPath = null): array
+    {
+        $chatId = $this->formatChatId($phoneOrJid);
+        if ($chatId === '' || wa_is_group_jid($chatId)) {
+            return $this->errorResult('Nomor tujuan panggilan VoIP tidak valid.');
+        }
+
+        $payload = [
+            'session' => $this->session,
+            'chatId'  => $chatId,
+            'video'   => $video,
+        ];
+        if ($audioPath !== null && trim($audioPath) !== '') {
+            $payload['audioPath'] = trim($audioPath);
+        }
+
+        return $this->dispatchBridge('POST', '/api/calls/place', $payload);
+    }
+
+    /**
+     * Buat tautan panggilan WhatsApp (Call Link) via Baileys VoIP
+     */
+    public function createCallLink(string $media = 'audio'): array
+    {
+        return $this->dispatchBridge('POST', '/api/calls/link', [
+            'session' => $this->session,
+            'media'   => strtolower($media) === 'video' ? 'video' : 'audio',
+        ]);
+    }
+
     public function healthCheck(): array
     {
         if ($this->dryRun) {

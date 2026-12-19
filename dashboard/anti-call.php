@@ -28,8 +28,9 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                 wa_set_setting('anti_call_spam_limit', (string)max(1, (int)($body['anti_call_spam_limit'] ?? 3)), $pdo);
                 wa_set_setting('anti_call_spam_window_minutes', (string)max(1, (int)($body['anti_call_spam_window_minutes'] ?? 5)), $pdo);
 
-                // Sinkron live ke Baileys bridge agar Instant Auto-Reject langsung mengikuti toggle tanpa restart
+                // Sinkron live ke Baileys VoIP bridge & bridge.env.json agar Auto-Reject langsung mengikuti toggle tanpa restart
                 try {
+                    (new BridgeManager($pdo))->syncRuntimeConfigFile();
                     $bridgeDrv = TransportFactory::create($pdo)->getBridgeDriver();
                     if ($bridgeDrv !== null && method_exists($bridgeDrv, 'syncAntiCallConfig')) {
                         $bridgeDrv->syncAntiCallConfig($isEnabled);

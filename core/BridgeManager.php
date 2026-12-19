@@ -117,6 +117,7 @@ class BridgeManager
         $phpCliBinary     = $this->findPhpCliBinary($isWindows);
         $nodeServerExists = is_file($this->bridgeDir . DIRECTORY_SEPARATOR . 'server.js');
         $baileysReady     = $this->isBaileysReady();
+        $voipPkgReady     = $this->isVoipReady();
         $isLocalTarget    = $this->isLocalhostEndpoint($this->baseUrl);
         $curlLoaded       = extension_loaded('curl');
         $pharLoaded       = class_exists('PharData');
@@ -183,6 +184,7 @@ class BridgeManager
             'npm_cli'              => $npmCli,
             'node_server_exists'   => $nodeServerExists,
             'node_modules_ready'   => $baileysReady,
+            'voip_package_ready'   => $voipPkgReady,
             'can_auto_install_node'=> $canAutoInstallNode,
             'install_strategy'     => $installStrategy,
             'install_state'        => $installState,
@@ -228,19 +230,24 @@ class BridgeManager
 
         $waStatus = $isRunning ? (string)($health['status'] ?? 'disconnected') : 'disconnected';
         $this->syncDeviceStatus($waStatus);
+        $this->syncRuntimeConfigFile();
 
         return [
-            'running'     => $isRunning,
-            'wa_status'   => $waStatus,
-            'driver'      => $flavor,
-            'base_url'    => $this->baseUrl,
-            'port'        => $this->port,
-            'pid'         => $pidAlive ? $pid : null,
-            'pid_alive'   => $pidAlive,
-            'http_status' => (int)($health['http_status'] ?? 0),
-            'me'          => $isRunning ? ($raw['me'] ?? null) : null,
-            'error'       => $errorMsg,
-            'environment' => $env,
+            'running'          => $isRunning,
+            'wa_status'        => $waStatus,
+            'driver'           => $flavor,
+            'engine'           => $isRunning ? ($raw['engine'] ?? 'baileys@7 + baileys-voip') : null,
+            'voip_ready'       => $isRunning ? (bool)($raw['voip_ready'] ?? false) : false,
+            'interactive_mode' => $isRunning ? ($raw['interactive_mode'] ?? 'native_flow_buttons') : null,
+            'passenger'        => $isRunning ? (bool)($raw['passenger'] ?? false) : false,
+            'base_url'         => $this->baseUrl,
+            'port'             => $this->port,
+            'pid'              => $pidAlive ? $pid : null,
+            'pid_alive'        => $pidAlive,
+            'http_status'      => (int)($health['http_status'] ?? 0),
+            'me'               => $isRunning ? ($raw['me'] ?? null) : null,
+            'error'            => $errorMsg,
+            'environment'      => $env,
         ];
     }
 
@@ -679,7 +686,7 @@ class BridgeManager
         }
 
         $nodeDir = dirname($nodeBin);
-        $this->writeInstallState('running', 'installing_baileys', 58, 'Memasang @whiskeysockets/baileys, pino, & qrcode via npm...');
+        $this->writeInstallState('running', 'installing_baileys', 58, 'Memasang baileys v7, baileys-voip, node-datachannel, pino, & qrcode via npm...');
         $this->appendInstallerLog('Menjalankan npm install --omit=dev di ' . $this->bridgeDir . '...');
 
         if (str_ends_with(strtolower($npmCli), '.js')) {
@@ -736,11 +743,11 @@ class BridgeManager
         }
 
         if ($code === 0 && $this->isBaileysReady()) {
-            $this->appendInstallerLog('BERHASIL: Paket @whiskeysockets/baileys, pino, dan qrcode terpasang!');
-            $this->writeInstallState('running', 'baileys_ready', 85, 'Paket Baileys berhasil dipasang!');
+            $this->appendInstallerLog('BERHASIL: Paket baileys v7, baileys-voip, pino, dan qrcode terpasang!');
+            $this->writeInstallState('running', 'baileys_ready', 85, 'Paket Baileys v7 & Baileys VoIP berhasil dipasang!');
             return [
                 'success' => true,
-                'message' => 'Dependensi Baileys berhasil dipasang.',
+                'message' => 'Dependensi Baileys v7 & Baileys VoIP berhasil dipasang.',
             ];
         }
 
@@ -875,6 +882,7 @@ class BridgeManager
         }
 
         $webhookUrl = $this->resolveWebhookUrl();
+        $this->syncRuntimeConfigFile();
         $isWindows  = $env['os'] === 'windows';
         $modeUsed   = '';
         $pid        = null;
@@ -1011,6 +1019,8 @@ class BridgeManager
         if (!$isWindows) {
             $pattern = $this->bridgeDir . '/[s]erver.js';
             @exec('pkill -f ' . escapeshellarg($pattern) . ' >/dev/null 2>&1');
+            $patternCjs = $this->bridgeDir . '/[a]pp.cjs';
+            @exec('pkill -f ' . escapeshellarg($patternCjs) . ' >/dev/null 2>&1');
         }
 
         if (is_file($this->pidFile)) {
@@ -1144,9 +1154,77 @@ class BridgeManager
     private function isBaileysReady(): bool
     {
         $nm = $this->bridgeDir . DIRECTORY_SEPARATOR . 'node_modules';
-        return is_dir($nm . DIRECTORY_SEPARATOR . '@whiskeysockets' . DIRECTORY_SEPARATOR . 'baileys')
+        // Wajib paket `baileys` v7+ (ESM, native interactive buttons) + qrcode + pino
+        $hasLocalBaileys = is_dir($nm . DIRECTORY_SEPARATOR . 'baileys')
             && is_dir($nm . DIRECTORY_SEPARATOR . 'qrcode')
             && is_dir($nm . DIRECTORY_SEPARATOR . 'pino');
+        if ($hasLocalBaileys) {
+            return true;
+        }
+        // Deteksi juga virtualenv cPanel "Setup Node.js App" (~/nodevenv/.../lib/node_modules)
+        if (DIRECTORY_SEPARATOR !== '\\') {
+            $home = (string)(getenv('HOME') ?: dirname(BASE_PATH));
+            $venvMatches = glob($home . '/nodevenv/*/*/lib/node_modules/baileys') ?: [];
+            if ($venvMatches !== []) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isVoipReady(): bool
+    {
+        $nm = $this->bridgeDir . DIRECTORY_SEPARATOR . 'node_modules';
+        if (is_dir($nm . DIRECTORY_SEPARATOR . 'baileys-voip')) {
+            return true;
+        }
+        if (DIRECTORY_SEPARATOR !== '\\') {
+            $home = (string)(getenv('HOME') ?: dirname(BASE_PATH));
+            $venvMatches = glob($home . '/nodevenv/*/*/lib/node_modules/baileys-voip') ?: [];
+            if ($venvMatches !== []) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Tulis bridge/runtime/bridge.env.json agar cPanel "Setup Node.js App" (app.cjs)
+     * otomatis membaca konfigurasi webhook, port, secret, & toggle Anti-Call dari PHP/MySQL!
+     */
+    public function syncRuntimeConfigFile(): void
+    {
+        try {
+            $this->ensureRuntimeDir();
+            $cfgFile = $this->runtimeDir . DIRECTORY_SEPARATOR . 'bridge.env.json';
+            $payload = [
+                'port'              => $this->port,
+                'session'           => $this->session,
+                'api_key'           => $this->apiKey,
+                'webhook_url'       => $this->resolveWebhookUrl(),
+                'webhook_secret'    => $this->webhookSecret,
+                'anti_call_enabled' => wa_get_setting('anti_call_enabled', '1', $this->pdo) === '1',
+                'updated_at'        => date('Y-m-d H:i:s'),
+            ];
+            $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+            if ($json === false) {
+                return;
+            }
+            $existing = is_file($cfgFile) ? (string)@file_get_contents($cfgFile) : '';
+            // Hindari disk write berulang jika isi tidak berubah (selain updated_at)
+            $oldDecoded = json_decode($existing, true);
+            if (is_array($oldDecoded)) {
+                unset($oldDecoded['updated_at']);
+                $cmp = $payload;
+                unset($cmp['updated_at']);
+                if ($oldDecoded == $cmp) {
+                    return;
+                }
+            }
+            @file_put_contents($cfgFile, $json, LOCK_EX);
+        } catch (Throwable $e) {
+            // Non-blocking
+        }
     }
 
     /**

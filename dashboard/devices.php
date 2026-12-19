@@ -137,12 +137,12 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === '1') {
                 $transport = TransportFactory::create($pdo);
                 $res = $transport->sendButtons(
                     $to,
-                    "Assalamu'alaikum! Ini adalah pesan uji tombol interaktif dari *Ilmuna WA Bot* (Baileys PHP Bridge).",
+                    "Assalamu'alaikum! Ini adalah uji *Tombol Interaktif Native (gaya PANDAWA)* dari *Ilmuna WA Bot* (Baileys v7 + Baileys VoIP). Silakan tekan tombol di bawah tanpa mengetik perintah teks:",
                     [
                         ['id' => 'MENU_MAIN', 'title' => '📋 Buka Menu Utama'],
                         ['id' => 'MENU_CONTACT_ADMIN', 'title' => '📞 Hubungi Admin'],
                     ],
-                    ['header' => 'Uji Koneksi WA Bot', 'footer' => 'Ilmuna WA Bot · Verified']
+                    ['header' => 'Uji Tombol Interaktif WA Bot', 'footer' => 'Ilmuna WA Bot · Baileys v7 + VoIP']
                 );
                 wa_json_response((bool)$res['success'], $res['success'] ? "Pesan uji terkirim via {$res['driver']}!" : ('Gagal kirim: ' . ($res['error'] ?? 'Error')), $res);
             }
@@ -301,7 +301,7 @@ require_once BASE_PATH . '/includes/header.php';
         <div class="wa-ready-chip">
             <span class="wa-ready-ico" id="icoBaileys"><iconify-icon icon="solar:box-bold"></iconify-icon></span>
             <div class="wa-ready-meta">
-                <div class="wa-ready-lbl">2. Paket Baileys</div>
+                <div class="wa-ready-lbl">2. Baileys v7 + VoIP</div>
                 <div class="wa-ready-val" id="stBaileysVal">Memeriksa...</div>
             </div>
         </div>
@@ -327,10 +327,10 @@ require_once BASE_PATH . '/includes/header.php';
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div>
                     <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;">
-                        Auto-Installer Node.js Portable + Baileys (Tanpa SSH / Terminal)
+                        Baileys v7 (Native Buttons) + Baileys VoIP Caller Manager
                     </strong>
                     <div id="installHintText" style="font-size:12.5px;color:var(--lumina-text-muted);margin-top:2px;">
-                        PHP otomatis mengunduh Node.js Portable, memasang <code>@whiskeysockets/baileys</code>, dan menyalakan bridge di latar belakang.
+                        Mendukung <strong>cPanel Setup Node.js App</strong> (<code>app.cjs</code>) maupun Auto-Installer PHP: <code>baileys@7</code> (tombol interaktif asli) + <code>baileys-voip</code> (caller/anti-call).
                     </div>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -518,7 +518,29 @@ require_once BASE_PATH . '/includes/header.php';
         </div>
         <div class="ilmuna-card">
             <div class="ilmuna-card-body">
-                <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;display:block;margin-bottom:10px;">Perintah Cron Job cPanel (Tanpa SSH / Terminal)</strong>
+                <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;display:block;margin-bottom:10px;">Panduan cPanel "Setup Node.js App" (Disarankan)</strong>
+                <div style="font-size:12.5px;color:var(--lumina-text-muted);margin-bottom:10px;">
+                    Karena cPanel hosting Anda sudah memiliki fitur <strong>Setup Node.js App</strong>, cukup buat aplikasi Node.js dengan setelan berikut agar <strong>Baileys v7 + Baileys VoIP</strong> dijaga aktif 24/7 otomatis oleh Passenger:
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:14px;font-size:12px;">
+                    <div style="padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0;">
+                        <div style="color:var(--lumina-text-muted);">Node.js Version</div>
+                        <strong style="color:var(--lumina-navy);">20.x / 22.x / 24.x / 26.x</strong>
+                    </div>
+                    <div style="padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0;">
+                        <div style="color:var(--lumina-text-muted);">Application Root</div>
+                        <code style="color:var(--lumina-navy);font-weight:700;">wa.ilmuna.my.id/bridge</code>
+                    </div>
+                    <div style="padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0;">
+                        <div style="color:var(--lumina-text-muted);">Application Startup File</div>
+                        <code style="color:var(--lumina-navy);font-weight:700;">app.cjs</code>
+                    </div>
+                    <div style="padding:8px 10px;border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0;">
+                        <div style="color:var(--lumina-text-muted);">Langkah Aktifkan</div>
+                        <strong style="color:var(--lumina-navy);">Run NPM Install → Start</strong>
+                    </div>
+                </div>
+                <strong style="color:var(--lumina-navy);font-family:'Outfit',sans-serif;font-size:15px;display:block;margin-bottom:10px;">Perintah Cron Job cPanel (Broadcast, Reminder &amp; Watchdog)</strong>
                 <div class="form-group">
                     <label class="form-label">1. Auto-Installer Node.js Portable + Baileys (jalankan sekali jika web <code>exec</code> diblokir)</label>
                     <div style="display:flex;gap:6px;">
@@ -665,11 +687,16 @@ document.addEventListener('DOMContentLoaded', function () {
             upgBtn.style.display = (hasNode && !isLatest && env.can_auto_install_node) ? 'inline-flex' : 'none';
         }
 
-        document.getElementById('stBaileysVal').textContent = hasBaileys ? 'Siap (@whiskeysockets)' : 'Belum Diinstall';
+        const hasVoipPkg = Boolean(env.voip_package_ready || bridgeSt.voip_ready);
+        document.getElementById('stBaileysVal').textContent = hasBaileys
+            ? (hasVoipPkg ? 'Siap (Baileys v7 + VoIP)' : 'Siap (Baileys v7)')
+            : 'Belum Diinstall';
         setChipStyle(document.getElementById('icoBaileys'), hasBaileys, hasNode);
 
+        const voipTag = bridgeSt.voip_ready ? ' · VoIP ON' : '';
+        const modeTag = bridgeSt.passenger ? ' · cPanel Node' : (bridgeSt.pid ? ' · PID ' + bridgeSt.pid : '');
         document.getElementById('stDaemonVal').textContent = isRunning
-            ? ('Aktif' + (bridgeSt.pid ? ' (PID ' + bridgeSt.pid + ')' : ''))
+            ? ('Aktif' + voipTag + modeTag)
             : 'Belum Menyala';
         setChipStyle(document.getElementById('icoDaemon'), isRunning, hasBaileys);
 

@@ -1,13 +1,19 @@
 {
   "name": "ilmuna-wa-bridge",
-  "version": "1.0.0",
-  "description": "Lightweight Multi-Device WhatsApp Bridge for Ilmuna WA Bot PHP (auto-managed by BridgeManager.php)",
-  "main": "server.js",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Ilmuna WA Bot Bridge: Baileys v7 Native Interactive Buttons (Pandawa-style) + Baileys VoIP Caller (cPanel Node.js App & PHP BridgeManager compatible)",
+  "main": "app.cjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node app.cjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.24",
+    "baileys": "^7.2.4",
+    "baileys-voip": "^0.1.2",
+    "node-datachannel": "^0.33.7",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4"
   }
