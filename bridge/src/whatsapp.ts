@@ -16,13 +16,20 @@ import fs from 'node:fs';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {
+  buildInteractiveMessage,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
+  getBizNodeForMessage,
   makeCacheableSignalKeyStore,
   makeWASocket,
+  prepareWAMessageMedia,
   useMultiFileAuthState,
   type AnyMessageContent,
+  type BinaryNode,
+  type InteractiveMessageOptions,
+  type proto,
   type WAMessage,
   type WAMessageKey,
   type WASocket,
@@ -59,6 +66,7 @@ export class WhatsAppBridge {
   private latestQrDataUrl: string | null = null;
   private connectedMe: ConnectedMeInfo | null = null;
   private reconnecting = false;
+  private initInFlight = false;
   private consecutiveQrTimeouts = 0;
   private lastWebhookStatus: ConnectionState | null = null;
 
@@ -106,10 +114,32 @@ export class WhatsAppBridge {
   }
 
   async init(): Promise<void> {
+    if (this.initInFlight) {
+      return;
+    }
+    this.initInFlight = true;
+    try {
+      await this.initInternal();
+    } finally {
+      this.initInFlight = false;
+    }
+  }
+
+  private async initInternal(): Promise<void> {
     fs.mkdirSync(this.config.authDir, { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState(this.config.authDir);
     const { version } = await fetchLatestBaileysVersion();
     const logger = pino({ level: 'warn' });
+
+    if (this.sock) {
+      try {
+        this.sock.ev.removeAllListeners('connection.update');
+        this.sock.ev.removeAllListeners('messages.upsert');
+        this.sock.ev.removeAllListeners('creds.update');
+      } catch {
+        // Non-blocking cleanup
+      }
+    }
 
     const authConfig = {
       creds: state.creds,
@@ -471,20 +501,95 @@ export class WhatsAppBridge {
     }
     const jid = this.lidMapper.normalizeOutboundJid(jidInput);
     if (!jid) throw new Error('Tujuan chatId tidak valid.');
+
+    // Untuk pesan Interactive Native Flow (gaya PANDAWA: quick_reply / single_select / cta_url / cta_copy),
+    // kirim melalui `relayMessage` + wrapper `viewOnceMessage` + node `<biz>` + `<bot biz_bot="1"/>`
+    // agar WA Android & iOS menampilkan tombol interaktif secara penuh (tidak disembunyikan!)
+    if ('interactive' in content && content.interactive) {
+      return this.sendInteractiveWithBotNodes(jid, content.interactive);
+    }
+
     const sent = await this.sock.sendMessage(jid, content);
     if (sent) this.messageStore.remember(sent);
     const kind =
-      'interactive' in content
-        ? 'interactive'
-        : 'list' in content
-          ? 'list'
-          : 'poll' in content
-            ? 'poll'
-            : 'text' in content
-              ? 'text'
-              : 'media';
+      'list' in content
+        ? 'list'
+        : 'poll' in content
+          ? 'poll'
+          : 'text' in content
+            ? 'text'
+            : 'media';
     console.log(`[WA:OUT] kind=${kind} to=${jid} id=${sent?.key?.id ?? '-'}`);
     return sent;
+  }
+
+  /**
+   * Kirim pesan Native Flow Interactive gaya PANDAWA dengan node `<biz>` + `<bot biz_bot="1"/>`
+   * yang diwajibkan klien WhatsApp Android & iOS pada chat 1-on-1.
+   */
+  private async sendInteractiveWithBotNodes(
+    jid: string,
+    interactiveOpts: InteractiveMessageOptions
+  ): Promise<WAMessage | undefined> {
+    if (!this.sock) throw new Error('Socket WhatsApp tidak tersedia.');
+    const activeSock = this.sock;
+    const logger = pino({ level: 'warn' });
+
+    const interactiveMsg = await buildInteractiveMessage(
+      interactiveOpts,
+      (media) =>
+        prepareWAMessageMedia(media, {
+          upload: activeSock.waUploadToServer,
+          logger,
+        }),
+      logger
+    );
+
+    const wrappedProto: proto.IMessage = {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: {
+            deviceListMetadata: {},
+            deviceListMetadataVersion: 2,
+          },
+          interactiveMessage: interactiveMsg,
+        },
+      },
+    };
+
+    const waMsg = generateWAMessageFromContent(jid, wrappedProto, {
+      userJid: activeSock.user?.id ?? jid,
+    });
+    this.messageStore.remember(waMsg);
+
+    const isGroup = jid.endsWith('@g.us');
+    const bizNode: BinaryNode = getBizNodeForMessage(waMsg.message) ?? {
+      tag: 'biz',
+      attrs: {},
+      content: [
+        {
+          tag: 'interactive',
+          attrs: { type: 'native_flow', v: '1' },
+          content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }],
+        },
+      ],
+    };
+
+    const additionalNodes: BinaryNode[] = [bizNode];
+    // Kritis untuk WhatsApp Android & iOS pada chat personal 1-on-1!
+    if (!isGroup) {
+      additionalNodes.push({
+        tag: 'bot',
+        attrs: { biz_bot: '1' },
+      });
+    }
+
+    const msgId = await activeSock.relayMessage(jid, waMsg.message!, {
+      messageId: waMsg.key.id ?? undefined,
+      additionalNodes,
+    });
+    console.log(`[WA:OUT] kind=interactive_bizbot to=${jid} id=${msgId || waMsg.key.id || '-'}`);
+    return waMsg;
   }
 
   async deleteGroupMessage(groupJidInput: string, messageId: string, participantInput?: string): Promise<void> {
